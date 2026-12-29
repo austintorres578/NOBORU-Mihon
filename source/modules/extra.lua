@@ -1,5 +1,8 @@
 Extra = {}
 
+-- trail of user actions in noboru.log ("[action]" lines), see Logger FILE_LEVEL
+local trail = create_logger("action")
+
 local status = "END"
 local selectedManga
 local chaptersList = {}
@@ -268,6 +271,7 @@ local function pressOption(id)
 				return
 			end
 		end
+		trail:warn("Manga menu: " .. tostring(selectedExtraMenu[id]) .. " (" .. tostring(selectedManga and selectedManga.Name) .. ")")
 		if selectedExtraMenu[id] == "DownloadAll" then
 			Cache.addManga(selectedManga)
 			Cache.makeHistory(selectedManga)

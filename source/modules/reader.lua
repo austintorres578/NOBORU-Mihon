@@ -1,6 +1,8 @@
 Reader = {}
 
 local logger = create_logger("reader")
+-- trail of user actions in noboru.log ("[action]" lines), see Logger FILE_LEVEL
+local trail = create_logger("action")
 
 local CreatePoint = CreatePoint
 
@@ -144,6 +146,8 @@ end
 
 local Chapters = {}
 local currentChapterNumber = 1
+-- true when chapter is opened from list (not by next / previous chapter in reader)
+local pickedChapter = false
 
 local function updateMeasurements()
 	for i = 1, #allPages do
@@ -1167,7 +1171,19 @@ local function swipe(direction)
 	end
 end
 
+---@return string
+---Where reader is now: `"Chapter 3, page 12/32"`
+local function readerPlace()
+	local chapter = (Chapters or {})[currentChapterNumber or 0]
+	local page = allPages.Page or 0
+	if webtoon and wt.Pages then
+		page = wt.Anchor or page
+	end
+	return tostring(chapter and chapter.Name) .. ", page " .. tostring(page) .. "/" .. tostring(allPages.Count or 0)
+end
+
 local function exit()
+	trail:warn("Close reader: " .. readerPlace())
 	for i = 1, #allPages do
 		deletePageImage(i)
 	end
@@ -2438,6 +2454,13 @@ function Reader.draw()
 end
 
 function Reader.loadChapter(chapter)
+	if pickedChapter then
+		trail:warn("Reader: open chapter " .. tostring(chapter) .. " of " .. tostring(Chapters and #Chapters))
+	elseif Chapters and Chapters[chapter] then
+		local move = chapter == (currentChapterNumber or 0) + 1 and "next" or chapter == (currentChapterNumber or 0) - 1 and "previous" or "go to"
+		trail:warn("Reader: " .. move .. " chapter (" .. tostring(Chapters[chapter].Name) .. ") from " .. readerPlace())
+	end
+	pickedChapter = false
 	currentState = STATE_LOADING
 	if not Chapters[chapter] then
 		logger:error("Error loading chapter")
@@ -2553,6 +2576,7 @@ function Reader.load(chapters, num)
 	if startPage == true or startPage == nil then
 		startPage = 1
 	end
+	pickedChapter = true
 	Reader.loadChapter(num)
 end
 

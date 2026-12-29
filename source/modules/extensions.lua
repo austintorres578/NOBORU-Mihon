@@ -12,6 +12,8 @@
 Extensions = {}
 
 local logger = create_logger("extensions")
+-- trail of user actions in noboru.log ("[action]" lines), see Logger FILE_LEVEL
+local trail = create_logger("action")
 
 local DATA_PATH = "ux0:data/noboru/extensions.dat"
 local PARSERS_PATH = "ux0:data/noboru/parsers/"
@@ -850,6 +852,7 @@ function Extensions.install(file, batch)
 	if fileStates[file] then
 		return false
 	end
+	trail:warn("Install catalog: " .. tostring(file))
 	if not batch and not isWifiEnabled() then
 		Notifications.push(Language[Settings.Language].NOTIFICATIONS.NET_PROBLEM)
 		return false
@@ -944,6 +947,7 @@ function Extensions.uninstall(file, silent)
 	if fileStates[file] or isSupportFile(file) then
 		return false
 	end
+	trail:warn("Uninstall catalog: " .. tostring(file))
 	local path = PARSERS_PATH .. file
 	if doesFileExist(path) then
 		deleteFile(path)

@@ -1,6 +1,9 @@
 Catalogs = {}
 Panels = {}
 
+-- trail of user actions in noboru.log ("[action]" lines), see Logger FILE_LEVEL
+local trail = create_logger("action")
+
 local slider = CreateSlider()
 local TOUCH_MODES = TOUCH_MODES
 
@@ -541,6 +544,7 @@ end
 local function selectParser(index)
 	local newParser = parsersList[index]
 	if newParser then
+		trail:warn("Open catalog: " .. tostring(newParser.Name) .. " (" .. tostring(newParser.ID) .. ")")
 		currentParser = newParser
 		Catalogs.setStatus("MANGA")
 		CatalogModes.load(newParser)
@@ -556,6 +560,13 @@ local function selectSetting(index)
 		end
 		Settings.setTab(item)
 	elseif item then
+		-- values before change, to write what setting changed into log
+		local before = {}
+		for k, v in pairs(Settings) do
+			if type(v) ~= "table" and type(v) ~= "function" then
+				before[k] = v
+			end
+		end
 		if SettingsFunctions[item] then
 			if item == "ClearChapters" then
 				sure_clear_chapters = sure_clear_chapters + 1
@@ -601,6 +612,14 @@ local function selectSetting(index)
 		if item ~= "ClearLibrary" then
 			sure_clear_library = 0
 		end
+		local changes = {}
+		for k, v in pairs(Settings) do
+			if before[k] ~= nil and before[k] ~= v then
+				changes[#changes + 1] = k .. " " .. tostring(before[k]) .. " -> " .. tostring(v)
+			end
+		end
+		table.sort(changes)
+		trail:warn("Setting " .. tostring(item) .. (#changes > 0 and (": " .. table.concat(changes, ", ")) or ""))
 	end
 end
 
@@ -1807,6 +1826,9 @@ end
 
 ---@param newStatus string | '"CATALOGS"' | '"MANGA"' | '"LIBRARY"' | '"DOWNLOAD"'
 function Catalogs.setStatus(newStatus)
+	if newStatus ~= status then
+		trail:warn("Screen: " .. tostring(newStatus))
+	end
 	if status == "UPDATES" and newStatus ~= "UPDATES" then
 		Updates.markSeen()
 	end

@@ -1,5 +1,8 @@
 Details = {}
 
+-- trail of user actions in noboru.log ("[action]" lines), see Logger FILE_LEVEL
+local trail = create_logger("action")
+
 local status = "END"
 local selectedManga = nil
 
@@ -277,6 +280,7 @@ local function downloadChapters(chapters)
 	end
 	Cache.addManga(selectedManga, chaptersList)
 	Cache.makeHistory(selectedManga)
+	trail:warn("Download " .. #chapters .. " chapters of " .. tostring(selectedManga.Name))
 	for i = 1, #chapters do
 		local chapter = chapters[i]
 		if not ChapterSaver.is_downloading(chapter) and not ChapterSaver.check(chapter) then
@@ -288,6 +292,7 @@ end
 ---@param chapters table
 ---Cancels downloading and deletes saved `chapters`
 local function deleteChapters(chapters)
+	trail:warn("Delete " .. #chapters .. " chapters of " .. tostring(selectedManga and selectedManga.Name))
 	ChapterSaver.stopList(chapters, true)
 	for i = 1, #chapters do
 		ChapterSaver.delete(chapters[i], true)
@@ -653,6 +658,7 @@ end
 ---Sets `manga` to details
 function Details.setManga(manga)
 	if manga then
+		trail:warn("Open manga: " .. tostring(manga.ParserID) .. ", " .. tostring(manga.Name))
 		selectedManga = manga
 		status = "START"
 		oldFade = 1
@@ -702,9 +708,11 @@ end
 ---Adds / Removes Manga from library
 local function addToLibrary()
 	if Shelf.check(selectedManga) then
+		trail:warn("Remove from library: " .. tostring(selectedManga.Name))
 		Shelf.removeManga(selectedManga)
 		Notifications.push(Language[Settings.Language].NOTIFICATIONS.REMOVED_FROM_LIBRARY)
 	else
+		trail:warn("Add to library: " .. tostring(selectedManga.Name))
 		Shelf.addManga(selectedManga)
 		Cache.addManga(selectedManga)
 		Notifications.push(Language[Settings.Language].NOTIFICATIONS.ADDED_TO_LIBRARY)
@@ -724,13 +732,16 @@ local function downloadChapter(item)
 		Cache.makeHistory(selectedManga)
 		if not ChapterSaver.check(item) then
 			if ChapterSaver.is_downloading(item) then
+				trail:warn("Stop download: " .. tostring(item.Name))
 				ChapterSaver.stop(item)
 			elseif is_wifi_enabled then
+				trail:warn("Download: " .. tostring(selectedManga.Name) .. ", " .. tostring(item.Name))
 				ChapterSaver.downloadChapter(item)
 			else
 				Notifications.pushUnique(Language[Settings.Language].SETTINGS.NoConnection)
 			end
 		else
+			trail:warn("Delete download: " .. tostring(selectedManga.Name) .. ", " .. tostring(item.Name))
 			ChapterSaver.delete(item)
 			is_chapters_view_dirty = true
 		end
@@ -817,6 +828,7 @@ function Details.input(oldPad, pad, oldTouch, touch)
 			if is_selection_mode then
 				exitSelectionMode()
 			else
+				trail:warn("Close manga")
 				status = "WAIT"
 				Loading.setStatus("NONE")
 				ParserManager.remove(chaptersList)
