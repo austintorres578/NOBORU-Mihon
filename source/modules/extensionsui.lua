@@ -19,6 +19,15 @@ local keyboardMode = nil
 ---File (uninstall) or repository link (remove) that will be removed if option is pressed again
 local armedKey = nil
 
+---Marked catalogs for actions on several catalogs at once `[file] = true` (like selection in Mihon)
+local marked = {}
+
+---Increases when marks are changed (cached counts of marked catalogs are made again)
+local markVersion = 0
+
+---Color of marked rows (drawn over selection highlight, so it is transparent)
+local COLOR_MARKED = Color.new(65, 105, 225, 60)
+
 local function getSignature()
 	return Extensions.getVersion() .. ":" .. tostring(Settings.NSFW) .. ":" .. Extensions.getLanguage()
 end
@@ -186,6 +195,10 @@ end
 ---@param y number bottom of row
 ---Draws one row of extensions list (row is 75 pixels high, like catalogs list)
 function ExtensionsUI.drawRow(entry, y)
+	if marked[entry.File] then
+		Graphics.fillRect(215, 945, y - 75, y - 1, COLOR_MARKED)
+		Graphics.fillRect(215, 220, y - 75, y - 1, COLOR_ROYAL_BLUE)
+	end
 	local versionText = ""
 	if entry.Installed and entry.InstalledVersion then
 		versionText = "v" .. entry.InstalledVersion
@@ -253,7 +266,98 @@ local function findEntry(file)
 	return nil
 end
 
-local openEntryMenu, openOptionsMenu, openReposMenu, openRepoMenu
+local openEntryMenu, openOptionsMenu, openReposMenu, openRepoMenu, openMarkedMenu
+
+---@return table
+---Gives marked entries that still exist (marks of catalogs that are gone are removed)
+local function getMarkedEntries()
+	local result = {}
+	local entries = Extensions.getEntries()
+	local present = {}
+	for i = 1, #entries do
+		local entry = entries[i]
+		present[entry.File] = true
+		if marked[entry.File] then
+			result[#result + 1] = entry
+		end
+	end
+	for file, _ in pairs(marked) do
+		if not present[file] then
+			marked[file] = nil
+			markVersion = markVersion + 1
+		end
+	end
+	return result
+end
+
+---@return integer
+---Gives count of marked catalogs
+function ExtensionsUI.getMarkedCount()
+	local count = 0
+	for _, _ in pairs(marked) do
+		count = count + 1
+	end
+	return count
+end
+
+---@return boolean
+---Checks if some catalogs are marked (then Cross and touch mark catalogs instead of opening them)
+function ExtensionsUI.isMarking()
+	return next(marked) ~= nil
+end
+
+---@param entry table | nil
+---Marks `entry` or removes its mark
+function ExtensionsUI.toggleMark(entry)
+	if not entry then
+		return
+	end
+	armedKey = nil
+	marked[entry.File] = not marked[entry.File] or nil
+	markVersion = markVersion + 1
+end
+
+---Removes all marks
+function ExtensionsUI.clearMarks()
+	armedKey = nil
+	marked = {}
+	markVersion = markVersion + 1
+end
+
+---Marks all catalogs shown in tab (with current language filter)
+function ExtensionsUI.markAll()
+	local current = ExtensionsUI.getList()
+	for i = 1, #current do
+		marked[current[i].File] = true
+	end
+	markVersion = markVersion + 1
+end
+
+---@param filter function
+---@return table
+---Gives files of marked entries that `filter(entry)` accepts
+local function markedFiles(filter)
+	local files = {}
+	local entries = getMarkedEntries()
+	for i = 1, #entries do
+		if filter(entries[i]) then
+			files[#files + 1] = entries[i].File
+		end
+	end
+	return files
+end
+
+local function canInstall(entry)
+	return entry.Repo ~= nil and not entry.Installed and not entry.State
+end
+
+local function canUpdate(entry)
+	return entry.Repo ~= nil and entry.Update and not entry.State
+end
+
+local function canUninstall(entry)
+	return entry.Installed and not entry.State
+end
 
 ---@param file string
 ---@param selectedKey string | nil
@@ -316,6 +420,10 @@ end
 ---@param entry table
 ---Installs catalog of `entry` or opens its actions if it is installed
 function ExtensionsUI.select(entry)
+	if entry and ExtensionsUI.isMarking() then
+		ExtensionsUI.toggleMark(entry)
+		return
+	end
 	if not entry or entry.State then
 		return
 	end
@@ -331,7 +439,7 @@ end
 ---Opens options of extensions tab
 openOptionsMenu = function(selectedKey)
 	armedKey = nil
-	local items = {"UpdateAll", "Refresh", "Language", "Repos"}
+	local items = {"UpdateAll", "Refresh", "Language", "MarkAll", "Repos"}
 	Extra.openMenu(
 		{
 			Items = items,
@@ -339,6 +447,8 @@ openOptionsMenu = function(selectedKey)
 			GetLabel = function(key)
 				if key == "UpdateAll" then
 					return string.format(getText("UPDATE_ALL"), Extensions.getUpdatesCount())
+				elseif key == "MarkAll" then
+					return string.format(getText("MARK_ALL"), #ExtensionsUI.getList())
 				elseif key == "Refresh" then
 					return getText("REFRESH")
 				elseif key == "Language" then
@@ -357,6 +467,11 @@ openOptionsMenu = function(selectedKey)
 					return "close"
 				elseif key == "Language" then
 					ExtensionsUI.nextLanguage()
+				elseif key == "MarkAll" then
+					ExtensionsUI.markAll()
+					if ExtensionsUI.isMarking() then
+						openMarkedMenu()
+					end
 				elseif key == "Repos" then
 					openReposMenu()
 				end
@@ -483,9 +598,87 @@ openRepoMenu = function(repoUrl, selectedKey)
 	)
 end
 
----Opens options menu of extensions tab
+---@param selectedKey string | nil
+---Opens actions for marked catalogs
+openMarkedMenu = function(selectedKey)
+	local items = {"Close", "Install", "Update", "Uninstall", "MarkAll", "ClearMarks"}
+	-- labels are asked every frame, counts are made again only when catalogs or marks change
+	local cache = {}
+	local function counts()
+		local signature = Extensions.getVersion() .. ":" .. markVersion
+		if cache.Signature ~= signature then
+			cache.Signature = signature
+			cache[1], cache[2], cache[3] = #markedFiles(canInstall), #markedFiles(canUpdate), #markedFiles(canUninstall)
+		end
+		return cache[1], cache[2], cache[3]
+	end
+	Extra.openMenu(
+		{
+			Items = items,
+			Selected = indexOf(items, selectedKey) or 2,
+			GetLabel = function(key)
+				local installCount, updateCount, uninstallCount = counts()
+				if key == "Close" then
+					return "< " .. string.format(getText("MARKED"), ExtensionsUI.getMarkedCount())
+				elseif key == "Install" then
+					return string.format(getText("INSTALL_MARKED"), installCount)
+				elseif key == "Update" then
+					return string.format(getText("UPDATE_MARKED"), updateCount)
+				elseif key == "Uninstall" then
+					if armedKey == "MARKED" then
+						return string.format(getText("UNINSTALL_MARKED_CONFIRM"), uninstallCount)
+					end
+					return string.format(getText("UNINSTALL_MARKED"), uninstallCount)
+				elseif key == "MarkAll" then
+					return string.format(getText("MARK_ALL"), #ExtensionsUI.getList())
+				elseif key == "ClearMarks" then
+					return getText("CLEAR_MARKS")
+				end
+				return key
+			end,
+			OnAction = function(key)
+				if key ~= "Uninstall" then
+					armedKey = nil
+				end
+				if key == "Close" then
+					return "close"
+				elseif key == "Install" or key == "Update" then
+					local files = markedFiles(key == "Install" and canInstall or canUpdate)
+					if #files > 0 then
+						Extensions.installMany(files, key == "Install" and "INSTALLED_COUNT" or "UPDATED_COUNT")
+						ExtensionsUI.clearMarks()
+						return "close"
+					end
+				elseif key == "Uninstall" then
+					local files = markedFiles(canUninstall)
+					if #files > 0 then
+						if armedKey == "MARKED" then
+							Extensions.uninstallMany(files)
+							ExtensionsUI.clearMarks()
+							return "close"
+						end
+						armedKey = "MARKED"
+					end
+				elseif key == "MarkAll" then
+					ExtensionsUI.markAll()
+				elseif key == "ClearMarks" then
+					ExtensionsUI.clearMarks()
+					return "close"
+				end
+				return "stay"
+			end
+		}
+	)
+end
+
+---Opens options menu of extensions tab (actions for marked catalogs if some are marked)
 function ExtensionsUI.openOptions()
-	openOptionsMenu()
+	if ExtensionsUI.isMarking() then
+		armedKey = nil
+		openMarkedMenu()
+	else
+		openOptionsMenu()
+	end
 end
 
 ---Handles result of text input (called every frame in menu)

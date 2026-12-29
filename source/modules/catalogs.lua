@@ -729,6 +729,11 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 		elseif Controls.check(pad, SCE_CTRL_START) and not Controls.check(oldpad, SCE_CTRL_START) and not Controls.check(pad, SCE_CTRL_LEFT) then
 			-- START + LEFT is debug menu combination
 			ExtensionsUI.openOptions()
+		elseif Controls.check(pad, SCE_CTRL_SELECT) and not Controls.check(oldpad, SCE_CTRL_SELECT) then
+			-- marks catalog for actions on several catalogs, then Cross marks other ones
+			ExtensionsUI.toggleMark(ExtensionsUI.getList()[extensionsSelector:getSelected()])
+		elseif Controls.check(pad, SCE_CTRL_CIRCLE) and not Controls.check(oldpad, SCE_CTRL_CIRCLE) and ExtensionsUI.isMarking() then
+			ExtensionsUI.clearMarks()
 		end
 	end
 	if slider.V ~= 0 or Controls.check(pad, SCE_CTRL_UP) or Controls.check(pad, SCE_CTRL_DOWN) or Controls.check(pad, SCE_CTRL_LEFT) or Controls.check(pad, SCE_CTRL_RIGHT) or Controls.check(pad, SCE_CTRL_RTRIGGER) or Controls.check(pad, SCE_CTRL_LTRIGGER) or touch.x then
@@ -929,6 +934,8 @@ function GenPanels()
 		"L\\R",
 		"DPad",
 		"Cross",
+		"Circle",
+		"Select",
 		"Square",
 		"Start",
 		"Triangle",
@@ -1093,13 +1100,20 @@ function Catalogs.update()
 				item = fixedItem
 			end
 			local entry = list[item]
-			if entry and entry.State then
+			local marking = ExtensionsUI.isMarking()
+			if marking then
+				Panels["EXTENSIONS"].Cross = entry and Extensions.getText("MARK")
+			elseif entry and entry.State then
 				Panels["EXTENSIONS"].Cross = nil
 			elseif entry and entry.Installed then
 				Panels["EXTENSIONS"].Cross = Language[Settings.Language].PANEL.OPTIONS
 			else
 				Panels["EXTENSIONS"].Cross = entry and Extensions.getText("INSTALL")
 			end
+			-- bottom bar is short, so Select is shown only before marking and Circle only while marking
+			Panels["EXTENSIONS"].Select = not marking and entry and Extensions.getText("MARK") or nil
+			Panels["EXTENSIONS"].Circle = marking and Extensions.getText("CLEAR_MARKS") or nil
+			Panels["EXTENSIONS"].Start = marking and string.format(Extensions.getText("MARKED_ACTIONS"), ExtensionsUI.getMarkedCount()) or Language[Settings.Language].PANEL.OPTIONS
 			Panels["EXTENSIONS"].Square = ExtensionsUI.getLanguageLabel()
 			local scan = Extensions.getScanProgress()
 		if Extensions.isLoading() then

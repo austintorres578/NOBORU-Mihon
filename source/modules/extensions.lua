@@ -844,38 +844,105 @@ end
 
 ---@param file string
 ---Installs or updates catalog `file` from repository
-function Extensions.install(file)
+---@param batch table | nil `{Remaining, Count, Failed, Text}` of `Extensions.installMany` (one notification for all files)
+---@return boolean queued
+function Extensions.install(file, batch)
 	if fileStates[file] then
-		return
+		return false
 	end
-	if not isWifiEnabled() then
+	if not batch and not isWifiEnabled() then
 		Notifications.push(Language[Settings.Language].NOTIFICATIONS.NET_PROBLEM)
-		return
+		return false
 	end
 	local item, repoUrl = findRepoItem(file)
 	if not item then
-		return
+		return false
 	end
 	fileStates[file] = "QUEUED"
 	bump()
 	addJob(
+		-- key must be "Install:" .. file: queued state of files without such job is cleared
 		"Install:" .. file,
 		function()
-			installSupportFiles(repoUrl)
-			local suc, was_installed = installItem(item, repoUrl)
-			local known = data.Known[file]
-			local name = known and known.Name or item.Name
-			local text = Extensions.getText(suc and (was_installed and "UPDATED" or "INSTALLED") or "INSTALL_FAILED")
-			Notifications.push(string.format(text, name))
+			if not batch then
+				installSupportFiles(repoUrl)
+				local suc, was_installed = installItem(item, repoUrl)
+				local known = data.Known[file]
+				local name = known and known.Name or item.Name
+				local text = Extensions.getText(suc and (was_installed and "UPDATED" or "INSTALLED") or "INSTALL_FAILED")
+				Notifications.push(string.format(text, name))
+				return
+			end
+			-- pcall can be yielded through in Lua 5.3, so download still waits for its task
+			local ok, suc = pcall(function()
+				installSupportFiles(repoUrl)
+				return installItem(item, repoUrl)
+			end)
+			if not ok then
+				logger:error("Install of " .. file .. " failed: " .. tostring(suc))
+			end
+			if ok and suc then
+				batch.Count = batch.Count + 1
+			else
+				batch.Failed = batch.Failed + 1
+			end
+			batch.Remaining = batch.Remaining - 1
+			if batch.Remaining == 0 then
+				local text = string.format(Extensions.getText(batch.Text), batch.Count)
+				if batch.Failed > 0 then
+					text = text .. "\n" .. string.format(Extensions.getText("FAILED_COUNT"), batch.Failed)
+				end
+				Notifications.push(text)
+			end
 		end
 	)
+	return true
+end
+
+---@param files table list of files
+---@param text string | nil key of summary text with count (`"INSTALLED_COUNT"` by default)
+---@return integer count of queued files
+---Installs (or updates) several catalogs, shows one notification when all of them are done
+function Extensions.installMany(files, text)
+	if #files == 0 then
+		return 0
+	end
+	if not isWifiEnabled() then
+		Notifications.push(Language[Settings.Language].NOTIFICATIONS.NET_PROBLEM)
+		return 0
+	end
+	local batch = {Remaining = 0, Count = 0, Failed = 0, Text = text or "INSTALLED_COUNT"}
+	for i = 1, #files do
+		if Extensions.install(files[i], batch) then
+			batch.Remaining = batch.Remaining + 1
+		end
+	end
+	return batch.Remaining
+end
+
+---@param files table list of files
+---@return integer count of removed catalogs
+---Deletes several catalogs, shows one notification
+function Extensions.uninstallMany(files)
+	local count = 0
+	for i = 1, #files do
+		if Extensions.uninstall(files[i], true) then
+			count = count + 1
+		end
+	end
+	if count > 0 then
+		Notifications.push(string.format(Extensions.getText("UNINSTALLED_COUNT"), count))
+	end
+	return count
 end
 
 ---@param file string
+---@param silent boolean | nil don't show notification
+---@return boolean removed
 ---Deletes catalog `file` and hides its catalogs
-function Extensions.uninstall(file)
+function Extensions.uninstall(file, silent)
 	if fileStates[file] or isSupportFile(file) then
-		return
+		return false
 	end
 	local path = PARSERS_PATH .. file
 	if doesFileExist(path) then
@@ -886,8 +953,11 @@ function Extensions.uninstall(file)
 	data.Installed[file] = nil
 	Extensions.save()
 	bump()
-	local known = data.Known[file]
-	Notifications.push(string.format(Extensions.getText("UNINSTALLED"), known and known.Name or parseFileName(file)))
+	if not silent then
+		local known = data.Known[file]
+		Notifications.push(string.format(Extensions.getText("UNINSTALLED"), known and known.Name or parseFileName(file)))
+	end
+	return true
 end
 
 ---@param silent boolean | nil don't show notification when everything is up to date
