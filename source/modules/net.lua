@@ -44,6 +44,48 @@ end
 
 local is_net_inited = false
 
+---Address of page that catalog task is working with (manga or catalog site), `nil` outside catalog tasks
+local baseLink = nil
+
+---@param link string | nil
+---Sets address that links without `https://` are completed from (called by ParserManager around catalog tasks)
+function Threads.setBaseLink(link)
+	baseLink = link
+end
+
+---@param link string
+---@return string
+---Completes link without `https://` (like `chapter-1/` or `/manga/name`) from `baseLink`:
+---such link can't be downloaded, some catalogs give them
+local function completeLink(link)
+	if not baseLink or link == "" or link:find("^%a[%w+.-]*://") then
+		return link
+	end
+	if link:find("^//") then
+		return "https:" .. link
+	end
+	-- `site.com/path` is address of other site without `https://`, curl opens it as it is
+	if link:find("^[%w-]+%.[%w.-]+/") then
+		return link
+	end
+	local origin = baseLink:match("^(%a[%w+.-]*://[^/]+)")
+	if not origin then
+		return link
+	end
+	local result
+	if link:find("^/") then
+		result = origin .. link
+	else
+		local folder = baseLink:match("^(.*/)") or ""
+		if #folder <= #origin then
+			folder = origin .. "/"
+		end
+		result = folder .. link:gsub("^%./", "")
+	end
+	logger:warn("Completed link " .. link .. " -> " .. result)
+	return result
+end
+
 ---Updates threads tasks
 function Threads.update()
 	if #delayedTasks > 0 then
@@ -530,7 +572,7 @@ local function taskete(uniqueKey, t, foo)
 		newTask.Cookie = t.Cookie or newTask.Cookie or ""
 	end
 	if type(newTask.Link) == "string" then
-		newTask.Link = newTask.Link:match("^(.-)%s*$") or ""
+		newTask.Link = completeLink(newTask.Link:match("^(.-)%s*$") or "")
 		newTask.Link = newTask.Link:gsub("([^%%])%%([^%%])", "%1%%%%%2"):gsub(" ", "%%%%20"):gsub("([^%%])%%$", "%1%%%%"):gsub("^%%([^%%])", "%%%%%1")
 	end
 	newTask.Proxy = Settings.UseProxy and (Settings.ProxyIP .. ":" .. Settings.ProxyPort) or ""

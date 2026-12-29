@@ -16,6 +16,17 @@ local uniques = {}
 
 local doesFileExist = System.doesFileExist
 
+---@param link any
+---@param parser table
+---@return string | nil
+---Gives `link` if it is full address (`https://...`), else address of catalog site
+local function baseOf(link, parser)
+	if type(link) == "string" and link:find("^%a[%w+.-]*://") then
+		return link
+	end
+	return parser and parser.Link
+end
+
 ---Updates ParserManager functions
 function ParserManager.update()
 	if #order == 0 and not currentTask then
@@ -36,7 +47,10 @@ function ParserManager.update()
 			uniques[currentTask.Table] = nil
 			currentTask = nil
 		else
+			-- links without `https://` given by catalog are completed from this address
+			Threads.setBaseLink(currentTask.Base)
 			local _, isSafeToleave = coroutine.resume(currentTask.Update)
+			Threads.setBaseLink(nil)
 			if currentTask.Stop then
 				Network.stopCurrentDownload()
 				uniques[currentTask.Table] = nil
@@ -69,6 +83,7 @@ function ParserManager.getMangaListAsync(mode, parser, i, Table, data, tag_data)
 	end
 	local T = {
 		Type = "MangaList",
+		Base = baseOf(nil, parser),
 		F = function()
 			if mode == "Popular" then
 				if parser.getPopularManga then
@@ -127,6 +142,7 @@ function ParserManager.getChaptersAsync(manga, Table, Insert)
 	end
 	local T = {
 		Type = "Chapters",
+		Base = baseOf(manga.Link, parser),
 		F = function()
 			parser:getChapters(manga, Table)
 		end,
@@ -151,6 +167,7 @@ function ParserManager.prepareChapter(chapter, Table, insert)
 	end
 	local T = {
 		Type = "PrepareChapter",
+		Base = baseOf(chapter.Manga.Link, parser),
 		F = function()
 			parser:prepareChapter(chapter, Table)
 		end,
@@ -176,6 +193,7 @@ function ParserManager.loadPageImage(parserID, Link, Table, insert)
 	end
 	local T = {
 		Type = "getPageImage",
+		Base = baseOf(nil, parser),
 		F = function()
 			parser:loadChapterPage(Link, Table)
 			coroutine.yield(true)
@@ -212,6 +230,7 @@ function ParserManager.getPageImage(parserID, Link, Table)
 	end
 	local T = {
 		Type = "getPageImage",
+		Base = baseOf(nil, parser),
 		F = function()
 			parser:loadChapterPage(Link, Table)
 		end,
