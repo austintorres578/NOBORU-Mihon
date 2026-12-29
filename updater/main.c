@@ -36,6 +36,8 @@ int main(int argc, const char *argv[]) {
 	// Destroy other apps
 	sceAppMgrDestroyOtherApp();
 	installPackage("ux0:data/noboru/NOBORU");
-	launchAppByUriExit("NOBOR0001");
+	// Noboru-Mihon's title ID (source/updater/eboot.bin was patched in place to match:
+	// same length as the original "NOBOR0001", so only the string bytes changed)
+	launchAppByUriExit("NBMH00001");
 	return 0;
 }
