@@ -40,8 +40,15 @@ end
 ---@param manga table
 ---@return string
 ---Gives key for specific `manga`
+local keyCache = setmetatable({}, {__mode = "k"})
 local function getKey(manga)
-	return (manga.ParserID .. manga.Link):gsub("%p", "")
+	local cached = keyCache[manga]
+	if cached and cached.ParserID == manga.ParserID and cached.Link == manga.Link then
+		return cached.Key
+	end
+	local key = (manga.ParserID .. manga.Link):gsub("%p", "")
+	keyCache[manga] = {ParserID = manga.ParserID, Link = manga.Link, Key = key}
+	return key
 end
 
 ---@param manga table
@@ -97,6 +104,20 @@ function CuSettings.load(manga)
 	end
 	customSettings[key] = withDefaults()
 	return customSettings[key]
+end
+
+---@param manga table
+---@return boolean
+---Gives `true` if reader opens `manga` in webtoon mode (its own setting, or global one when it uses default)
+function CuSettings.isWebtoon(manga)
+	if type(manga) ~= "table" or not manga.ParserID or not manga.Link then
+		return false
+	end
+	local direction = CuSettings.load(manga).ReaderDirection
+	if direction == "Default" then
+		direction = Settings.ReaderDirection
+	end
+	return direction == "WEBTOON"
 end
 
 ---@param manga table

@@ -1670,6 +1670,13 @@ function Catalogs.draw()
 						Font.print(BONT16, x + 5, y + 2, tostring(c), COLOR_WHITE)
 					end
 				end
+				if status == "LIBRARY" and CuSettings.isWebtoon(currentMangaList[i]) then
+					-- manga opens in webtoon mode (set with Cross in reader): label in top right corner
+					local label = Language[Settings.Language].READER.WEBTOON or Language.English.READER.WEBTOON
+					local w = Font.getTextWidth(BONT16, label) + 10
+					Graphics.fillRect(x + MANGA_WIDTH - w, x + MANGA_WIDTH, y, y + 24, COLOR_ROYAL_BLUE)
+					Font.print(BONT16, x + MANGA_WIDTH - w + 5, y + 2, label, COLOR_WHITE)
+				end
 			end
 			local item = mangaSelector:getSelected()
 			if item ~= 0 then
