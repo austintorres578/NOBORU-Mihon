@@ -823,7 +823,10 @@ local function wtPrint(text, top, length)
 	local middle = (from + to) / 2
 	local width = Font.getTextWidth(FONT16, text)
 	if orientation == "Vertical" then
-		Font.print(FONT16, 960 - middle - width / 2, 262, text, COLOR_FONT)
+		-- turned like pages, so it reads upright when Vita is held vertically (printed sideways if text can't be turned)
+		if not (RotText and RotText.draw(text, 960 - middle, 272, math.pi / 2, COLOR_FONT)) then
+			Font.print(FONT16, 960 - middle - width / 2, 262, text, COLOR_FONT)
+		end
 	else
 		Font.print(FONT16, 480 - width / 2, middle - 10, text, COLOR_FONT)
 	end
