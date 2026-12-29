@@ -474,8 +474,6 @@ local webtoon = false
 ---Height / width guess for pages whose picture isn't known yet (until one of chapter's pages is loaded)
 local WT_DEFAULT_RATIO = 1.5
 local WT_MIN_SCALE = 0.3
----Zoom in like page mode (`maxZoom`): strip up to 3 screens wide, moved sideways by dragging
-local WT_MAX_SCALE = 3
 ---Length of "Next chapter" / "Previous chapter" area after last page and before first one, in screens
 local WT_ZONE = 0.45
 
@@ -487,10 +485,6 @@ local wt = {
 	Glide = 0, -- pixels left to scroll for L / R and edge taps
 	Hold = 0, -- frames D-pad is held
 	Scale = 1, -- strip width / screen width
-	Pan = 0, -- how far middle of strip is from middle of screen, across strip (pixels), when strip is wider than screen
-	ZoomTo = nil, -- double tap zoom in progress: {Scale, Along, Across}
-	ZoomStop = false, -- Square / Triangle stopped at screen width: released before zooming on
-	LastTap = nil, -- {along, across} of last tap, for double tap
 	EstRatio = WT_DEFAULT_RATIO,
 	LastDir = 1,
 	Moved = false, -- user scrolled since chapter was opened
@@ -499,9 +493,6 @@ local wt = {
 
 ---Set when chapter is opened at its end (going back from next chapter), so its last page is shown from bottom
 local wtAlignBottom = false
-
----Time since last tap (double tap zoom)
-local wtTapTimer = Timer.new()
 
 ---@return number
 ---Length of screen along strip in pixels
@@ -555,51 +546,7 @@ end
 
 ---@param scale number
 local function wtSetScale(scale)
-	wt.Scale = math.max(WT_MIN_SCALE, math.min(scale, WT_MAX_SCALE))
-end
-
----@return number
----Screen size across strip in pixels
-local function wtAcross()
-	return orientation == "Vertical" and 544 or 960
-end
-
----Keeps strip covering screen sideways when it is wider than screen (centred when narrower)
-local function wtClampPan()
-	local room = math.max(0, (wtStripWidth() - wtAcross()) / 2)
-	if wt.Pan > room then
-		wt.Pan = room
-	elseif wt.Pan < -room then
-		wt.Pan = -room
-	end
-end
-
----@param x number
----@param y number
----@return number along, number across
----Screen point as distance from top of screen along strip and from screen edge across it
-local function wtScreenPoint(x, y)
-	if orientation == "Vertical" then
-		return 960 - x, y
-	end
-	return y, x
-end
-
----@param scale number
----@param along number
----@param across number
----Changes strip width, keeping picture point at screen point (`along`, `across`) in place
-local function wtZoomAt(scale, along, across)
-	local old = wtStripWidth()
-	local oldMiddle = wtAcross() / 2 + wt.Pan
-	wtSetScale(scale)
-	local new = wtStripWidth()
-	if new == old then
-		return
-	end
-	wt.Offset = wt.Offset + along / old - along / new
-	wt.Pan = across - (across - oldMiddle) / old * new - wtAcross() / 2
-	wtClampPan()
+	wt.Scale = math.max(WT_MIN_SCALE, math.min(scale, 1))
 end
 
 ---Moves anchor so it is the page at top of screen
@@ -756,7 +703,6 @@ local function wtUpdate()
 		wt.Moved = false
 		wt.AlignBottom = wtAlignBottom
 		wt.ShownAnchor = nil
-		wt.ZoomTo = nil
 		wtAlignBottom = false
 		wt.Orientation = orientation
 	end
@@ -785,18 +731,6 @@ local function wtUpdate()
 			wt.Offset = wt.Offset + ratio - wt.ShownRatio
 		end
 	end
-	if wt.ZoomTo then
-		-- double tap zoom: a quarter of the way each frame, like page mode
-		local target = wt.ZoomTo
-		local step = (target.Scale - wt.Scale) / 4
-		if math.abs(step) < 0.005 then
-			wtZoomAt(target.Scale, target.Along, target.Across)
-			wt.ZoomTo = nil
-		else
-			wtZoomAt(wt.Scale + step, target.Along, target.Across)
-		end
-	end
-	wtClampPan()
 	if touchMode ~= TOUCH_MOVE then
 		if wt.Glide ~= 0 then
 			local step = math.abs(wt.Glide) > 4 and wt.Glide * 0.25 or wt.Glide
@@ -869,13 +803,11 @@ local function wtDrawTexture(texture, top, width, height, zoom)
 	local length, across = height * zoom, width * zoom
 	if orientation == "Vertical" then
 		local right = 960 - top
-		local middle = 272 + wt.Pan
-		Graphics.fillRect(right - length, right, math.max(0, middle - across / 2), math.min(544, middle + across / 2), COLOR_BLACK)
-		Graphics.drawImageExtended(right - length / 2, middle, texture, 0, 0, width, height, math.pi / 2, zoom, zoom)
+		Graphics.fillRect(right - length, right, 272 - across / 2, 272 + across / 2, COLOR_BLACK)
+		Graphics.drawImageExtended(right - length / 2, 272, texture, 0, 0, width, height, math.pi / 2, zoom, zoom)
 	else
-		local middle = 480 + wt.Pan
-		Graphics.fillRect(math.max(0, middle - across / 2), math.min(960, middle + across / 2), top, top + length, COLOR_BLACK)
-		Graphics.drawImageExtended(middle, top + length / 2, texture, 0, 0, width, height, 0, zoom, zoom)
+		Graphics.fillRect(480 - across / 2, 480 + across / 2, top, top + length, COLOR_BLACK)
+		Graphics.drawImageExtended(480, top + length / 2, texture, 0, 0, width, height, 0, zoom, zoom)
 	end
 end
 
@@ -993,16 +925,14 @@ local function wtInput(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 	local vertical = orientation == "Vertical"
 	if touch.x and touch.y and (not ContextMenu or (touch.y < 544 - 80 and touch.y > 80) and (not oldTouch.y or (oldTouch.y < 544 - 80 and oldTouch.y > 80))) then
 		if touch2.x and oldTouch2.x and oldTouch.x then
-			-- pinch zooms around point between fingers (narrower than screen or up to 3 times wider)
+			-- pinch changes strip width
 			touchMode = TOUCH_MULTI
 			local distance = math.sqrt((touch.x - touch2.x) ^ 2 + (touch.y - touch2.y) ^ 2)
 			local oldDistance = math.sqrt((oldTouch.x - oldTouch2.x) ^ 2 + (oldTouch.y - oldTouch2.y) ^ 2)
 			if oldDistance > 0 then
-				local along, across = wtScreenPoint((touch.x + touch2.x) / 2, (touch.y + touch2.y) / 2)
-				wtZoomAt(wt.Scale * distance / oldDistance, along, across)
+				wtSetScale(wt.Scale * distance / oldDistance)
 			end
 			wt.Vel, wt.Glide = 0, 0
-			wt.ZoomTo = nil
 		elseif touchMode ~= TOUCH_MULTI then
 			if touchMode == TOUCH_IDLE then
 				touchTemp.x = touch.x
@@ -1019,10 +949,6 @@ local function wtInput(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 				wtScroll(delta)
 				dragVelY = dragVelY * 0.3 + delta * 0.7
 				wt.Moved = true
-				-- zoomed in: dragging also moves strip sideways
-				wt.Pan = wt.Pan + (vertical and (touch.y - oldTouch.y) or (touch.x - oldTouch.x))
-				wtClampPan()
-				wt.ZoomTo = nil
 			end
 		end
 	elseif ContextMenu and ((touch.y and (touch.y >= 544 - 80 or touch.y <= 80)) or (oldTouch.y and (oldTouch.y >= 544 - 80 or oldTouch.y <= 80))) then
@@ -1035,23 +961,13 @@ local function wtInput(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 			local fromTop = vertical and (960 - oldTouch.x) or oldTouch.y
 			local edge = vertical and 180 or 120
 			local middle = wtScreenLength() / 2
-			local along, across = wtScreenPoint(oldTouch.x, oldTouch.y)
-			local last = wt.LastTap
-			wt.LastTap = nil
-			if Settings.DoubleTapReader and last and Timer.getTime(wtTapTimer) < 300 and math.abs(last.along - along) + math.abs(last.across - across) < 80 then
-				-- double tap: zoom in at that point, or back to screen width when zoomed in (menu from first tap isn't opened)
-				toggleContextMenu = false
-				wt.ZoomTo = {Scale = wt.Scale > 1.5 and 1 or 2, Along = along, Across = across}
-				wt.Vel, wt.Glide = 0, 0
-			elseif Settings.PressEdgesToChangePage and fromTop > middle + edge then
+			if Settings.PressEdgesToChangePage and fromTop > middle + edge then
 				wtJump(1)
 			elseif Settings.PressEdgesToChangePage and fromTop < middle - edge then
 				wtJump(-1)
 			else
 				toggleContextMenu = true
 				Timer.reset(ToggleContextMenuTimer)
-				wt.LastTap = {along = along, across = across}
-				Timer.reset(wtTapTimer)
 			end
 		end
 		if touchMode ~= TOUCH_LOCK then
@@ -1078,39 +994,10 @@ local function wtInput(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 			wt.Glide = 0
 			wt.Moved = true
 		end
-		-- moving sideways when zoomed in: D-pad keys across strip and left stick
-		local panKeyA = vertical and SCE_CTRL_UP or SCE_CTRL_LEFT
-		local panKeyB = vertical and SCE_CTRL_DOWN or SCE_CTRL_RIGHT
-		if Controls.check(pad, panKeyA) then
-			wt.Pan = wt.Pan + 12
-		elseif Controls.check(pad, panKeyB) then
-			wt.Pan = wt.Pan - 12
-		end
-		local acrossStick = vertical and (y - 127) or (x - 127)
-		if math.abs(acrossStick) > SCE_LEFT_STICK_DEADZONE then
-			wt.Pan = wt.Pan - SCE_LEFT_STICK_SENSITIVITY * 20 * (acrossStick - SCE_LEFT_STICK_DEADZONE * math.sign(acrossStick)) / (128 - SCE_LEFT_STICK_DEADZONE)
-		end
-		wtClampPan()
-		-- zoom around middle of screen like page mode: Square / Triangle (stop at screen width
-		-- until released, so it's easy to get back to it) and right stick
-		local zoomButton = Controls.check(pad, SCE_CTRL_SQUARE) and 0.98 or Controls.check(pad, SCE_CTRL_TRIANGLE) and 1.02 or nil
-		if not zoomButton then
-			wt.ZoomStop = false
-		elseif not wt.ZoomStop then
-			local newScale = wt.Scale * zoomButton
-			if (wt.Scale - 1) * (newScale - 1) < 0 then
-				newScale = 1
-				wt.ZoomStop = true
-			end
-			wtZoomAt(newScale, wtScreenLength() / 2, wtAcross() / 2)
-			wt.ZoomTo = nil
-		end
-		local rx, ry = Controls.readRightAnalog()
-		local zoomStick = vertical and (rx - 127) or (127 - ry)
-		if math.abs(zoomStick) > SCE_RIGHT_STICK_DEADZONE then
-			zoomStick = (zoomStick - SCE_RIGHT_STICK_DEADZONE * math.sign(zoomStick)) / (128 - SCE_RIGHT_STICK_DEADZONE)
-			wtZoomAt(wt.Scale * (1 + SCE_LEFT_STICK_SENSITIVITY * zoomStick * 0.05), wtScreenLength() / 2, wtAcross() / 2)
-			wt.ZoomTo = nil
+		if Controls.check(pad, SCE_CTRL_SQUARE) then
+			wtSetScale(wt.Scale * 0.98)
+		elseif Controls.check(pad, SCE_CTRL_TRIANGLE) then
+			wtSetScale(wt.Scale * 1.02)
 		end
 		if Controls.check(pad, SCE_CTRL_SELECT) and not Controls.check(oldPad, SCE_CTRL_SELECT) then
 			changeOrientation()
