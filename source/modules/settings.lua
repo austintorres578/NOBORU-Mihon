@@ -2,7 +2,7 @@ Settings = {
 	Language = "Default",
 	Theme = "Light",
 	-- Noboru-Mihon version, must be same as tag of GitHub release (see UPDATE_REPOSITORY)
-	Version = 0.97,
+	Version = 0.98,
 	NSFW = false,
 	Orientation = "Auto",
 	ZoomReader = "Smart",

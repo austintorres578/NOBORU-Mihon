@@ -317,6 +317,26 @@ function ParserManager.check(Table)
 end
 
 ---@param Table table
+---@return boolean
+---Moves waiting task for `Table` to front of order, so it starts next (running task stays as it is)
+function ParserManager.prioritize(Table)
+	local task = uniques[Table]
+	if not task or task == currentTask then
+		return false
+	end
+	for i = 1, #order do
+		if order[i] == task then
+			if i > 1 then
+				table.remove(order, i)
+				table.insert(order, 1, task)
+			end
+			return true
+		end
+	end
+	return false
+end
+
+---@param Table table
 ---Removes task for `Table` from is running or order list
 function ParserManager.remove(Table)
 	if uniques[Table] then

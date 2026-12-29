@@ -627,6 +627,27 @@ function Threads.remove(uniqueKey)
 	end
 end
 
+---@param uniqueKey any
+---@return boolean
+---Moves waiting task with `uniqueKey` to front of order, so it starts next
+---(task that is running or waiting to retry stays as it is)
+function Threads.prioritize(uniqueKey)
+	local task = uniques[uniqueKey]
+	if not task or task == currentTask then
+		return false
+	end
+	for i = 1, #orderList do
+		if orderList[i] == task then
+			if i > 1 then
+				table.remove(orderList, i)
+				table.insert(orderList, 1, task)
+			end
+			return true
+		end
+	end
+	return false
+end
+
 ---@param uniqueKey string
 ---Checks if task is in order by `UniqueKey`
 function Threads.check(uniqueKey)

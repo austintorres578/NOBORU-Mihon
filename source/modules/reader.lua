@@ -585,12 +585,19 @@ end
 ---Frees page `n` picture and stops its loading
 local function wtFree(n)
 	local page = allPages[n]
-	if page and (page.Image or page.WtQueued) then
+	if page and (page.Image or page.WtQueued or page.LoadFailed) then
 		deletePageImage(n)
 		page.WtQueued = nil
 		page.WtRetried = nil
+		page.WtLost = nil
+		page.WtLostCount = nil
 	end
 end
+
+---Frames a queued page may have no task (catalog didn't give its picture link) before it is asked again
+local WT_LOST_FRAMES = 30
+---Times page is asked again before it is shown as failed (refresh button tries again)
+local WT_LOST_TRIES = 3
 
 ---@param first integer
 ---@param last integer
@@ -631,9 +638,35 @@ local function wtUpdatePages(first, last)
 	end
 	for i = 1, #order do
 		local page = allPages[order[i]]
-		if page and not page.Image and not page.LoadFailed and not page.WtQueued then
-			page.WtQueued = true
-			loadPageImage(order[i])
+		if page and not page.Image and not page.LoadFailed then
+			if page.WtQueued and not Threads.check(page) and not ParserManager.check(page) then
+				-- page waits for picture, but no task loads it (for example catalog failed to give its link)
+				page.WtLost = (page.WtLost or 0) + 1
+				if page.WtLost > WT_LOST_FRAMES then
+					page.WtLost = nil
+					page.WtLostCount = (page.WtLostCount or 0) + 1
+					if page.WtLostCount >= WT_LOST_TRIES then
+						page.LoadFailed = true
+						logger:error("Page " .. order[i] .. " got no picture after " .. WT_LOST_TRIES .. " tries")
+					else
+						page.WtQueued = nil
+					end
+				end
+			else
+				page.WtLost = nil
+			end
+			if not page.WtQueued and not page.LoadFailed then
+				page.WtQueued = true
+				loadPageImage(order[i])
+			end
+		end
+	end
+	-- new tasks go to front of queues: move them so page on screen loads first, then next pages, then previous one
+	for i = #order, 1, -1 do
+		local page = allPages[order[i]]
+		if page and not page.Image and page.WtQueued then
+			Threads.prioritize(page)
+			ParserManager.prioritize(page)
 		end
 	end
 end
