@@ -447,6 +447,22 @@ local function changeOrientation()
 	updateMeasurements()
 end
 
+---Webtoon mode reads vertically: turns screen to Vertical and stops tilt rotation (Select still rotates)
+local function useVerticalForWebtoon()
+	autoOrientation = false
+	autoOrientationCandidate = nil
+	setAutoOrientationSensor(false)
+	if orientation ~= "Vertical" then
+		orientation = "Vertical"
+		currentPageOffset.x = 0
+		currentPageOffset.y = 0
+		velX, velY = 0, 0
+		dragVelX, dragVelY = 0, 0
+		touchMode = TOUCH_IDLE
+		updateMeasurements()
+	end
+end
+
 --------------------------------------------------------------------------------
 -- Webtoon mode (reading direction "WEBTOON"): whole chapter is one continuous strip.
 -- Positions are kept in strip units (1 unit = width of strip on screen), so rotating
@@ -688,6 +704,17 @@ local function wtUpdate()
 		wt.AlignBottom = wtAlignBottom
 		wt.ShownAnchor = nil
 		wtAlignBottom = false
+		wt.Orientation = orientation
+	end
+	if wt.Orientation ~= orientation then
+		-- screen rotated: screen length changed, so don't let it land inside "Previous chapter" area
+		-- and don't open other chapter until reader scrolls again
+		wt.Orientation = orientation
+		if wt.Anchor == 1 and wt.Offset < 0 then
+			wt.Offset = 0
+		end
+		wt.Vel, wt.Glide = 0, 0
+		wt.Moved = false
 	end
 	if wt.AlignBottom then
 		local page = allPages[wt.Anchor]
@@ -956,11 +983,7 @@ local function wtInput(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 		else
 			wt.Hold = 0
 		end
-		if Controls.check(pad, SCE_CTRL_RTRIGGER) and not Controls.check(oldPad, SCE_CTRL_RTRIGGER) then
-			wtJump(1)
-		elseif Controls.check(pad, SCE_CTRL_LTRIGGER) and not Controls.check(oldPad, SCE_CTRL_LTRIGGER) then
-			wtJump(-1)
-		end
+		-- L and R do nothing in webtoon mode
 		local x, y = Controls.readLeftAnalog()
 		local stick = vertical and (127 - x) or (y - 127)
 		if math.abs(stick) > SCE_LEFT_STICK_DEADZONE then
@@ -2434,11 +2457,21 @@ function Reader.updateSettings()
 	local settings = CuSettings.load(Chapters[1].Manga)
 	local old_read_dir = readDirection
 	local wasWebtoon = webtoon
+	local oldOrientationSetting, oldOrientation = orientationSetting, orientation
 	if settings then
 		readDirection = settings.ReaderDirection == "Default" and Settings.ReaderDirection or settings.ReaderDirection
 		is_down = readDirection == "DOWN"
 		webtoon = readDirection == "WEBTOON"
-		applyOrientationSetting(settings.Orientation == "Default" and Settings.Orientation or settings.Orientation)
+		local configured = settings.Orientation == "Default" and Settings.Orientation or settings.Orientation
+		applyOrientationSetting(configured)
+		if webtoon and not wasWebtoon then
+			useVerticalForWebtoon()
+		elseif webtoon and configured == oldOrientationSetting then
+			-- other reader setting changed while reading webtoon: keep screen as it is (Vertical or rotated with Select)
+			autoOrientation = false
+			setAutoOrientationSensor(false)
+			orientation = oldOrientation
+		end
 		autozoom = settings.ZoomReader == "Default" and Settings.ZoomReader or settings.ZoomReader
 	end
 	if old_read_dir == "LEFT" and readDirection ~= old_read_dir or old_read_dir ~= "LEFT" and readDirection == "LEFT" then
@@ -2491,6 +2524,9 @@ function Reader.load(chapters, num)
 		autozoom = settings.ZoomReader == "Default" and Settings.ZoomReader or settings.ZoomReader
 	end
 	webtoon = readDirection == "WEBTOON"
+	if webtoon then
+		useVerticalForWebtoon()
+	end
 	wt.Pages = nil
 	wtAlignBottom = false
 	Chapters = chapters
