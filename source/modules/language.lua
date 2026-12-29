@@ -107,6 +107,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Настройки связанные с отслеживанием манги",
@@ -495,6 +497,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Settings related to manga tracking",
@@ -883,6 +887,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Manga Takibi İle İlgili Ayarlar.", 
@@ -1271,6 +1277,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Cài đặt về tủ truyện",
@@ -1659,6 +1667,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Configuración relacionada con los mangas en seguimiento",
@@ -2047,6 +2057,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Impostazioni relative al tracciamento dei manga",
@@ -2435,6 +2447,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Paramètres de suivi des mangas",
@@ -2823,6 +2837,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Configurações relacionadas ao rastreamento de mangás",
@@ -3213,6 +3229,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "书架排序, 漫画追踪相关的设置",
@@ -3601,6 +3619,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "書架排序, 漫畫追蹤相關的設置",
@@ -3989,6 +4009,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Setări legate de urmărirea manga",
@@ -4377,6 +4399,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Ustawienia śledzenia mangi",
@@ -4765,6 +4789,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Einstellungen für das Follgen der Manga",
@@ -5153,6 +5179,8 @@ Language = {
 			UpdateSkipUnread = "Refresh: skip manga with unread chapters",
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
+			CoverCacheSize = "Catalog covers saved on memory card",
+			CoverCacheOff = "Off",
 		},
 	SETTINGS_DESCRIPTION = {
 			Library = "マンガ追跡の設定",

@@ -2,7 +2,7 @@ Settings = {
 	Language = "Default",
 	Theme = "Light",
 	-- Noboru-Mihon version, must be same as tag of GitHub release (see UPDATE_REPOSITORY)
-	Version = 1.03,
+	Version = 1.04,
 	NSFW = false,
 	Orientation = "Auto",
 	ZoomReader = "Smart",
@@ -35,7 +35,9 @@ Settings = {
 	LoadSummary = true,
 	UpdateSkipUnread = false,
 	UpdateSkipNotStarted = false,
-	CatalogsFavouritesOnly = false
+	CatalogsFavouritesOnly = false,
+	-- MB of memory card used to keep catalog covers (covercache.lua), 0 = off
+	CoverCacheSize = 30
 }
 
 NSFWLock = System.doesFileExist("ux0:data/noboru/.lock")
@@ -193,6 +195,7 @@ local settingsListTree = {
 		"ClearLibrary",
 		"ClearCache",
 		"ClearAllCache",
+		"CoverCacheSize",
 		"ClearChapters",
 		"ResetAllSettings"
 	},
@@ -315,6 +318,7 @@ function settings.load()
 				setSetting(new, "UpdateSkipUnread", { true, false })
 				setSetting(new, "UpdateSkipNotStarted", { true, false })
 				setSetting(new, "CatalogsFavouritesOnly", { true, false })
+				setSetting(new, "CoverCacheSize", CoverCache.SIZES)
 			end
 		end
 		closeFile(fh)
@@ -570,11 +574,22 @@ SettingsFunctions = {
 	end,
 	ClearCache = function()
 		Cache.clear()
+		CoverCache.clear()
 		Notifications.push(Language[settings.Language].NOTIFICATIONS.CACHE_CLEARED)
 	end,
 	ClearAllCache = function()
 		Cache.clear("all")
+		CoverCache.clear()
 		Notifications.push(Language[settings.Language].NOTIFICATIONS.CACHE_CLEARED)
+	end,
+	CoverCacheSize = function()
+		settings.CoverCacheSize = table.next(settings.CoverCacheSize, CoverCache.SIZES)
+		if settings.CoverCacheSize == 0 then
+			CoverCache.clear()
+		else
+			CoverCache.trim()
+			CoverCache.save()
+		end
 	end,
 	ClearChapters = function()
 		ChapterSaver.clear()

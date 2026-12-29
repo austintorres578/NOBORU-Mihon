@@ -379,10 +379,14 @@ local function loadMangaImage(manga)
 			if Shelf.check(manga) and not Cache.isCached(manga) then
 				Cache.addManga(manga)
 			end
+			-- manga not in library: cover is saved in cover cache (CoverCache) instead of temp file
+			local coverPath = not Cache.isCached(manga) and CoverCache.path(manga.ImageLink)
+			local saved = coverPath and CoverCache.use(manga.ImageLink)
 			Threads.addTask(
 				manga,
 				{
-					Type = "ImageDownload",
+					-- saved cover loads from card; Link makes a broken file download again
+					Type = saved and "Image" or "ImageDownload",
 					Link = manga.ImageLink,
 					Table = manga,
 					Index = "newImage",
@@ -391,9 +395,12 @@ local function loadMangaImage(manga)
 							manga.Image:free()
 						end
 						manga.Image = manga.newImage
+						if coverPath and manga.newImage then
+							CoverCache.added(manga.ImageLink)
+						end
 					end,
 					MaxHeight = MANGA_HEIGHT * 2,
-					Path = Cache.isCached(manga) and path or nil
+					Path = Cache.isCached(manga) and path or coverPath or nil
 				}
 			)
 		end
@@ -981,6 +988,7 @@ function Catalogs.update()
 			Panels["LIBRARY"].Square = #libraryTabs > 0 and Language[Settings.Language].PANEL.NEXT_CATEGORY or nil
 		end
 		UpdateMangas()
+		CoverCache.update()
 		if ParserManager.check(currentMangaList) then
 			manga_load_status = 1
 			Loading.setStatus(COLOR_FONT == COLOR_BLACK and "BLACK" or "WHITE", 580, 272)
@@ -1622,11 +1630,19 @@ function Catalogs.draw()
 							end
 						end
 						getDirectorySize("ux0:data/noboru/cache")
+						cacheFolderSize = cacheFolderSize + CoverCache.size()
 					end
 					Font.print(FONT16, 225, y - 44, BytesToStr(cacheFolderSize), COLOR_SUBFONT)
 					if sure_clear_all_cache > 0 then
 						Font.print(FONT16, 225, y - 24, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
 					end
+				elseif task == "CoverCacheSize" then
+					-- cap, and space saved covers take now
+					local text = Settings.CoverCacheSize == 0 and Language[Settings.Language].SETTINGS.CoverCacheOff or (Settings.CoverCacheSize .. " MB")
+					if Settings.CoverCacheSize > 0 then
+						text = text .. "  (" .. BytesToStr(CoverCache.size()) .. ")"
+					end
+					Font.print(FONT16, 225, y - 44, text, COLOR_SUBFONT)
 				elseif task == "ShowAuthor" then
 					Font.print(FONT16, 225, y - 44, "@creckeryop", COLOR_SUBFONT)
 					Font.print(FONT16, 225, y - 24, "Email: didager@ya.ru", COLOR_ROYAL_BLUE)
@@ -1758,6 +1774,7 @@ function Catalogs.shrink()
 	collectgarbage("collect")
 	ParserManager.remove(currentMangaList)
 	Loading.setStatus("NONE")
+	CoverCache.save()
 end
 
 function Catalogs.terminate()
