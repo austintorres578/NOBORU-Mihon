@@ -488,10 +488,11 @@ end
 local function UpdateMangas()
 	if slider.V == 0 and Timer.getTime(touchTimer) > 200 then
 		local start = max(1, floor(slider.Y / (MANGA_HEIGHT + 6)) * 4 + 1)
-		if #downloadedImages > 12 then
+		if #downloadedImages > CoverWindow.KEEP then
+			local first, last = CoverWindow.range(start, #currentMangaList)
 			local newTable = {}
 			for _, i in ipairs(downloadedImages) do
-				if i < start or i > min(#currentMangaList, start + 11) then
+				if i < first or i > last then
 					freeMangaImage(currentMangaList[i])
 				else
 					newTable[#newTable + 1] = i
@@ -499,9 +500,10 @@ local function UpdateMangas()
 			end
 			downloadedImages = newTable
 		end
-		for i = start, min(#currentMangaList, start + 11) do
+		-- covers on screen first, then row below and row above, so scrolling finds them loaded
+		for _, i in ipairs(CoverWindow.order(start, #currentMangaList)) do
 			local manga = currentMangaList[i]
-			if not manga.ImageDownload then
+			if manga and not manga.ImageDownload then
 				loadMangaImage(manga)
 				manga.ImageDownload = true
 				downloadedImages[#downloadedImages + 1] = i
