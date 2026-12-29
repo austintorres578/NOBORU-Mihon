@@ -9,6 +9,19 @@
 ---Files: `ux0:data/noboru/covers/<hash>.image` and `index.txt` (lines "name count seq").
 CoverCache = {}
 
+-- taken now: main.lua removes them from System (and RemoveDirectory) after all modules load
+local doesFileExist = System.doesFileExist
+local doesDirExist = System.doesDirExist
+local createDirectory = System.createDirectory
+local listDirectory = System.listDirectory
+local deleteFile = System.deleteFile
+local openFile = System.openFile
+local readFile = System.readFile
+local writeFile = System.writeFile
+local sizeFile = System.sizeFile
+local closeFile = System.closeFile
+local removeDirectory = RemoveDirectory
+
 local DIR = "ux0:data/noboru/covers"
 local INDEX = DIR .. "/index.txt"
 
