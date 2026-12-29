@@ -27,6 +27,48 @@ local function baseOf(link, parser)
 	return parser and parser.Link
 end
 
+---@param name any
+---@return number | nil
+---Gives chapter number from chapter name (`"Vol.2 Chapter 10.5"` -> 10.5), `nil` if there is none
+local function chapterNumber(name)
+	if type(name) ~= "string" then
+		return nil
+	end
+	local number = name:lower():match("ch%a*%.?%s*(%d+%.?%d*)") or name:match("(%d+%.?%d*)%D*$")
+	return tonumber(number)
+end
+
+---@param chapters table
+---@param parser table | nil
+---@return boolean
+---Reader goes to next chapter by list order, so list must start with first chapter.
+---Some catalogs give newest chapter first (like site shows them): such list is turned around
+function ParserManager.orderChapters(chapters, parser)
+	local count = #chapters
+	if count < 2 then
+		return false
+	end
+	-- numbers of first and last numbered chapters ("Prologue" or "Extra" at the ends have none)
+	local first, last
+	local i, j = 1, count
+	while i < j and not first do
+		first = chapterNumber(chapters[i].Name)
+		i = i + 1
+	end
+	while j >= i and not last do
+		last = chapterNumber(chapters[j].Name)
+		j = j - 1
+	end
+	if not first or not last or first <= last then
+		return false
+	end
+	for i = 1, math.floor(count / 2) do
+		chapters[i], chapters[count - i + 1] = chapters[count - i + 1], chapters[i]
+	end
+	logger:warn("Chapters of " .. tostring(parser and parser.ID) .. " were newest first, put in reading order")
+	return true
+end
+
 ---Updates ParserManager functions
 function ParserManager.update()
 	if #order == 0 and not currentTask then
@@ -145,6 +187,7 @@ function ParserManager.getChaptersAsync(manga, Table, Insert)
 		Base = baseOf(manga.Link, parser),
 		F = function()
 			parser:getChapters(manga, Table)
+			ParserManager.orderChapters(Table, parser)
 		end,
 		Table = Table
 	}
@@ -289,6 +332,7 @@ function ParserManager.updateCounters()
 						else
 							local chapters = {}
 							parser:getChapters(v, chapters)
+							ParserManager.orderChapters(chapters, parser)
 							if #chapters > 0 then
 								newChaptersCount = newChaptersCount + Updates.registerNewChapters(v, oldChapters, chapters)
 								Cache.saveChapters(v, chapters)
