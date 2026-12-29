@@ -53,15 +53,17 @@ local function linkOf(imageLink)
 	return nil
 end
 
----File name for a cover link: two 32-bit hashes (FNV-1a and djb2) + length
+---File name for a cover link: two polynomial hashes (mod primes below 2^32) + length.
+---Only + * % (the Vita's Lua 5.2 has no bitwise operators); numbers stay below 2^41,
+---exact in doubles.
 local function nameOf(link)
-	local fnv, djb = 2166136261, 5381
+	local a, b = 0, 0
 	for i = 1, #link do
-		local b = string.byte(link, i)
-		fnv = ((fnv ~ b) * 16777619) & 0xFFFFFFFF
-		djb = ((djb * 33) + b) & 0xFFFFFFFF
+		local c = string.byte(link, i)
+		a = (a * 131 + c) % 4294967291
+		b = (b * 257 + c) % 4294967279
 	end
-	return string.format("%08x%08x%x.image", fnv, djb, #link % 4096)
+	return string.format("%08x%08x%x.image", a, b, #link % 4096)
 end
 
 local function fileSize(path)

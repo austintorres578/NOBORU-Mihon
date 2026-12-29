@@ -118,8 +118,12 @@ local function add_file_line(line)
         first = first + 1
     end
     if first > 1 then
-        table.move(file.lines, first, #file.lines, 1)
-        for i = #file.lines, #file.lines - first + 2, -1 do
+        -- no table.move: the Vita runs Lua 5.2
+        local count = #file.lines
+        for i = first, count do
+            file.lines[i - first + 1] = file.lines[i]
+        end
+        for i = count, count - first + 2, -1 do
             file.lines[i] = nil
         end
     end
