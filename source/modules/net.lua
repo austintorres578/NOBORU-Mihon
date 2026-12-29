@@ -89,7 +89,7 @@ function Threads.update()
 		currentTask = table.remove(orderList, 1)
 		currentTask.Final = true
 		if currentTask.Type == "StringRequest" then
-			if currentTask.Link then
+			if currentTask.Link and currentTask.Link ~= "" then
 				Network.requestStringAsync(currentTask.Link, USERAGENT, currentTask.HttpMethod, currentTask.PostData, currentTask.ContentType, currentTask.Cookie, currentTask.Header1, currentTask.Header2, currentTask.Header3, currentTask.Header4, "", currentTask.Proxy, currentTask.ProxyAuth)
 			else
 				logger:error("No Link given or internet connection problem")
@@ -100,7 +100,7 @@ function Threads.update()
 			if doesFileExist(currentTask.Path) then
 				deleteFile(currentTask.Path)
 			end
-			if currentTask.Link then
+			if currentTask.Link and currentTask.Link ~= "" then
 				if currentTask.Path then
 					Network.downloadFileAsync(currentTask.Link, currentTask.Path, USERAGENT, currentTask.HttpMethod, currentTask.PostData, currentTask.ContentType, currentTask.Cookie, currentTask.Header1, currentTask.Header2, currentTask.Header3, currentTask.Header4, currentTask.Proxy, currentTask.ProxyAuth)
 					if currentTask.Type == "ImageDownload" then
@@ -114,9 +114,16 @@ function Threads.update()
 					currentTask = nil
 				end
 			else
-				logger:error("No Link given or internet connection problem")
+				logger:error("No Link given (" .. currentTask.Type .. ")")
 				mark_image_failed(currentTask)
 				uniques[currentTask.UniqueKey] = nil
+				-- same as failing after all tries: tell whoever is waiting for it
+				if currentTask.OnFail then
+					local ok, failErr = pcall(currentTask.OnFail, "No Link given")
+					if not ok then
+						logger:error("OnFail: " .. tostring(failErr))
+					end
+				end
 				currentTask = nil
 			end
 		elseif currentTask.Type == "UnZip" then
@@ -168,9 +175,13 @@ function Threads.update()
 				local len = #currentTask.Table[currentTask.Index]
 				if len > 0 then
 					bytes = bytes + len
+					-- saved to log file: shows what each site gave (catalog lists, chapters)
+					logger:warn(string.format("Got %s bytes from %s", len, tostring(currentTask.Link)))
 					if len < 100 then
 						logger:info("NET:" .. currentTask.Table[currentTask.Index])
 					end
+				elseif currentTask.HttpMethod ~= HEAD_METHOD then
+					logger:error("Empty answer from " .. tostring(currentTask.Link))
 				end
 			elseif currentTask.Type == "Image" then
 				if doesFileExist(currentTask.Path) then

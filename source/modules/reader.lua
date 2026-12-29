@@ -1659,6 +1659,15 @@ end
 
 local counterShift = 0
 
+---@param chapter table
+---@return string
+---Gives catalog, chapter name and link for log (to see which chapter didn't load)
+local function chapterInfo(chapter)
+	chapter = chapter or {}
+	local manga = chapter.Manga or {}
+	return string.format("%s, %s, %s, %s", tostring(manga.ParserID), tostring(manga.Name), tostring(chapter.Name), tostring(chapter.Link))
+end
+
 function Reader.update()
 	updateAutoOrientation()
 	if toggleContextMenu and Timer.getTime(ToggleContextMenuTimer) > 300 then
@@ -1670,7 +1679,7 @@ function Reader.update()
 	if currentState == STATE_LOADING then
 		if Chapters[currentChapterNumber].Pages.Done then
 			if #Chapters[currentChapterNumber].Pages == 0 then
-				logger:error("Error loading chapter")
+				logger:error("Error loading chapter (no pages): " .. chapterInfo(Chapters[currentChapterNumber]))
 				ParserManager.remove((((Chapters or {})[currentChapterNumber or 0] or {}).Pages) or 0)
 				collectgarbage("collect")
 				if Threads.netActionUnSafe(Network.isWifiEnabled) then
@@ -1684,6 +1693,7 @@ function Reader.update()
 			end
 			currentState = STATE_READING
 			local chapter = Chapters[currentChapterNumber]
+			logger:warn("Chapter loaded: " .. #chapter.Pages .. " pages")
 			allPages.Count = #chapter.Pages
 			if readDirection ~= "LEFT" then
 				for i = 1, #chapter.Pages do
@@ -2448,8 +2458,14 @@ function Reader.loadChapter(chapter)
 	}
 	collectgarbage("collect")
 	if ChapterSaver.check(Chapters[chapter]) then
+		logger:warn("Open downloaded chapter: " .. chapterInfo(Chapters[chapter]))
 		Chapters[chapter].Pages = ChapterSaver.getChapter(Chapters[chapter])
+	elseif not GetParserByID(((Chapters[chapter].Manga) or {}).ParserID) then
+		-- catalog of manga isn't installed: nothing will load pages, so don't wait for them
+		logger:error("Catalog isn't installed: " .. chapterInfo(Chapters[chapter]))
+		Chapters[chapter].Pages.Done = true
 	else
+		logger:warn("Open chapter: " .. chapterInfo(Chapters[chapter]))
 		ParserManager.prepareChapter(Chapters[chapter], Chapters[chapter].Pages)
 	end
 	Timer.reset(chapterNameTickerTimer)
