@@ -447,12 +447,556 @@ local function changeOrientation()
 	updateMeasurements()
 end
 
+--------------------------------------------------------------------------------
+-- Webtoon mode (reading direction "WEBTOON"): whole chapter is one continuous strip.
+-- Positions are kept in strip units (1 unit = width of strip on screen), so rotating
+-- the screen or changing strip width doesn't move what is shown.
+--------------------------------------------------------------------------------
+
+local webtoon = false
+
+---Height / width guess for pages whose picture isn't known yet (until one of chapter's pages is loaded)
+local WT_DEFAULT_RATIO = 1.5
+local WT_MIN_SCALE = 0.3
+---Length of "Next chapter" / "Previous chapter" area after last page and before first one, in screens
+local WT_ZONE = 0.45
+
+local wt = {
+	Pages = nil, -- allPages table that this state is for (new table means new chapter)
+	Anchor = 1, -- page at top of screen
+	Offset = 0, -- distance from top of anchor page to top of screen, in strip units
+	Vel = 0, -- scroll speed in pixels per frame (positive is towards end of chapter)
+	Glide = 0, -- pixels left to scroll for L / R and edge taps
+	Hold = 0, -- frames D-pad is held
+	Scale = 1, -- strip width / screen width
+	EstRatio = WT_DEFAULT_RATIO,
+	LastDir = 1,
+	Moved = false, -- user scrolled since chapter was opened
+	AlignBottom = false
+}
+
+---Set when chapter is opened at its end (going back from next chapter), so its last page is shown from bottom
+local wtAlignBottom = false
+
+---@return number
+---Length of screen along strip in pixels
+local function wtScreenLength()
+	return orientation == "Vertical" and 960 or 544
+end
+
+---@return number
+---Width of strip on screen in pixels
+local function wtStripWidth()
+	return (orientation == "Vertical" and 544 or 960) * wt.Scale
+end
+
+---@param n integer
+---@return number
+---Length of page `n` in strip units (height / width of its picture or a guess while it isn't loaded)
+local function wtRatio(n)
+	local page = allPages[n]
+	if not page then
+		return 0
+	end
+	local image = page.Image
+	if image and image.Width and image.Height and image.Width > 0 then
+		local ratio = image.Height / image.Width
+		if page.WtRatio == nil then
+			-- next pages of chapter are probably like this one
+			wt.EstRatio = ratio
+		end
+		page.WtRatio = ratio
+		return ratio
+	end
+	return page.WtRatio or wt.EstRatio
+end
+
+---@param px number
+---Scrolls strip by `px` pixels (positive is towards end of chapter)
+local function wtScroll(px)
+	if px ~= 0 then
+		wt.Offset = wt.Offset + px / wtStripWidth()
+		wt.LastDir = px > 0 and 1 or -1
+	end
+end
+
+---@param direction integer
+---Scrolls most of a screen forward (1) or back (-1), smoothly
+local function wtJump(direction)
+	wt.Glide = wt.Glide + direction * wtScreenLength() * 0.85
+	wt.Vel = 0
+	wt.Moved = true
+end
+
+---@param scale number
+local function wtSetScale(scale)
+	wt.Scale = math.max(WT_MIN_SCALE, math.min(scale, 1))
+end
+
+---Moves anchor so it is the page at top of screen
+local function wtNormalize()
+	local count = allPages.Count or 0
+	if wt.Anchor > count then
+		wt.Anchor = count
+	elseif wt.Anchor < 1 then
+		wt.Anchor = 1
+	end
+	while wt.Anchor < count and wt.Offset >= wtRatio(wt.Anchor) do
+		wt.Offset = wt.Offset - wtRatio(wt.Anchor)
+		wt.Anchor = wt.Anchor + 1
+	end
+	while wt.Anchor > 1 and wt.Offset < 0 do
+		wt.Anchor = wt.Anchor - 1
+		wt.Offset = wt.Offset + wtRatio(wt.Anchor)
+	end
+end
+
+---@return number overStart, number overEnd, number screen
+---How far top of screen is before first page and bottom of screen is after last page, and screen length (strip units)
+local function wtOverscroll()
+	local screen = wtScreenLength() / wtStripWidth()
+	local rest = -wt.Offset
+	for n = wt.Anchor, allPages.Count do
+		rest = rest + wtRatio(n)
+		if rest > screen then
+			break
+		end
+	end
+	local overStart = wt.Anchor == 1 and math.max(-wt.Offset, 0) or 0
+	return overStart, math.max(screen - rest, 0), screen
+end
+
+---@param direction string | '"LEFT"' | '"RIGHT"'
+---Goes to top of next ("LEFT") or previous ("RIGHT") page (used by page slider in menu)
+local function wtSwipe(direction)
+	local target = allPages.Page + (direction == "LEFT" and 1 or -1)
+	if target < 1 or target > (allPages.Count or 0) then
+		return
+	end
+	allPages.PrevPage = allPages.Page
+	allPages.Page = target
+	wt.Anchor = target
+	wt.Offset = 0
+	wt.Vel, wt.Glide = 0, 0
+	wt.Moved = true
+end
+
+---@param n integer
+---Frees page `n` picture and stops its loading
+local function wtFree(n)
+	local page = allPages[n]
+	if page and (page.Image or page.WtQueued) then
+		deletePageImage(n)
+		page.WtQueued = nil
+		page.WtRetried = nil
+	end
+end
+
+---@param first integer
+---@param last integer
+---Loads pages on screen and next to it (next ones first), frees all others
+local function wtUpdatePages(first, last)
+	local count = allPages.Count
+	local lowMemory = Graphics.getFreeMemory() < KEEP_PREVIOUS_MIN_FREE
+	local keepFrom = math.max(1, lowMemory and first or first - 1)
+	local keepTo = math.min(count, lowMemory and last + 1 or last + 2)
+	for n = 1, count do
+		if n < keepFrom or n > keepTo then
+			wtFree(n)
+		end
+	end
+	for n = first, last do
+		local page = allPages[n]
+		if page.LoadFailed and not page.WtRetried then
+			-- picture on screen didn't fit in memory: free all pages that aren't on screen and try once more
+			for m = 1, count do
+				if m < first or m > last then
+					wtFree(m)
+				end
+			end
+			page.LoadFailed = nil
+			page.WtQueued = nil
+			page.WtRetried = true
+		end
+	end
+	local order = {}
+	for n = first, last do
+		order[#order + 1] = n
+	end
+	for n = last + 1, keepTo do
+		order[#order + 1] = n
+	end
+	for n = first - 1, keepFrom, -1 do
+		order[#order + 1] = n
+	end
+	for i = 1, #order do
+		local page = allPages[order[i]]
+		if page and not page.Image and not page.LoadFailed and not page.WtQueued then
+			page.WtQueued = true
+			loadPageImage(order[i])
+		end
+	end
+end
+
+---@return boolean
+---Updates scrolling and pages, gives `true` if other chapter is being opened
+local function wtUpdate()
+	local count = allPages.Count or 0
+	if count == 0 then
+		return false
+	end
+	if wt.Pages ~= allPages then
+		wt.Pages = allPages
+		wt.Anchor = math.max(1, math.min(allPages.Page, count))
+		wt.Offset = 0
+		wt.Vel, wt.Glide, wt.Hold = 0, 0, 0
+		wt.LastDir = 1
+		wt.Moved = false
+		wt.AlignBottom = wtAlignBottom
+		wt.ShownAnchor = nil
+		wtAlignBottom = false
+	end
+	if wt.AlignBottom then
+		local page = allPages[wt.Anchor]
+		if page.Image and page.Image.Width then
+			wt.Offset = wtRatio(wt.Anchor) - wtScreenLength() / wtStripWidth()
+			wt.AlignBottom = false
+		elseif page.LoadFailed then
+			wt.AlignBottom = false
+		end
+	elseif wt.ShownAnchor == wt.Anchor and wt.LastDir < 0 then
+		-- page at top of screen got its real length while scrolling up: keep its bottom (what is read) in place
+		local ratio = wtRatio(wt.Anchor)
+		if ratio ~= wt.ShownRatio then
+			wt.Offset = wt.Offset + ratio - wt.ShownRatio
+		end
+	end
+	if touchMode ~= TOUCH_MOVE then
+		if wt.Glide ~= 0 then
+			local step = math.abs(wt.Glide) > 4 and wt.Glide * 0.25 or wt.Glide
+			wtScroll(step)
+			wt.Glide = wt.Glide - step
+		end
+		if wt.Vel ~= 0 then
+			wtScroll(wt.Vel)
+			wt.Vel = wt.Vel * 0.92
+			if math.abs(wt.Vel) < 0.3 then
+				wt.Vel = 0
+			end
+		end
+	end
+	wtNormalize()
+	local overStart, overEnd, screen = wtOverscroll()
+	local zone = screen * WT_ZONE
+	if overEnd > zone then
+		wt.Offset = wt.Offset - (overEnd - zone)
+		wtNormalize()
+		wt.Vel, wt.Glide = 0, 0
+	end
+	if wt.Anchor == 1 and wt.Offset < -zone then
+		wt.Offset = -zone
+		wt.Vel, wt.Glide = 0, 0
+	end
+	overStart, overEnd = wtOverscroll()
+	if wt.Moved and touchMode == TOUCH_IDLE then
+		-- scrolled all the way into "Next chapter" / "Previous chapter" area
+		if wt.LastDir > 0 and overEnd >= zone * 0.98 and currentChapterNumber < #Chapters then
+			Cache.setBookmark(Chapters[currentChapterNumber], true)
+			Reader.loadChapter(currentChapterNumber + 1)
+			return true
+		elseif wt.LastDir < 0 and overStart >= zone * 0.98 and currentChapterNumber > 1 then
+			Cache.setBookmark(Chapters[currentChapterNumber], nil)
+			startPage = false
+			wtAlignBottom = true
+			Reader.loadChapter(currentChapterNumber - 1)
+			return true
+		end
+	end
+	local width = wtStripWidth()
+	local screenLength = wtScreenLength()
+	local pos = -wt.Offset * width
+	local last, center = wt.Anchor, wt.Anchor
+	for n = wt.Anchor, count do
+		if pos >= screenLength then
+			break
+		end
+		last = n
+		if pos <= screenLength / 2 then
+			center = n
+		end
+		pos = pos + wtRatio(n) * width
+	end
+	allPages.Page = center
+	wt.ShownAnchor = wt.Anchor
+	wt.ShownRatio = wtRatio(wt.Anchor)
+	wtUpdatePages(wt.Anchor, last)
+	return false
+end
+
+---@param texture any
+---@param top number
+---@param width number
+---@param height number
+---@param zoom number
+---Draws picture part with its top `top` pixels from top of screen (along strip)
+local function wtDrawTexture(texture, top, width, height, zoom)
+	local length, across = height * zoom, width * zoom
+	if orientation == "Vertical" then
+		local right = 960 - top
+		Graphics.fillRect(right - length, right, 272 - across / 2, 272 + across / 2, COLOR_BLACK)
+		Graphics.drawImageExtended(right - length / 2, 272, texture, 0, 0, width, height, math.pi / 2, zoom, zoom)
+	else
+		Graphics.fillRect(480 - across / 2, 480 + across / 2, top, top + length, COLOR_BLACK)
+		Graphics.drawImageExtended(480, top + length / 2, texture, 0, 0, width, height, 0, zoom, zoom)
+	end
+end
+
+---@param text string
+---@param top number
+---@param length number
+---Prints `text` in middle of visible part of strip area from `top` that is `length` pixels long
+local function wtPrint(text, top, length)
+	local from, to = math.max(top, 0), math.min(top + length, wtScreenLength())
+	if to <= from then
+		return
+	end
+	local middle = (from + to) / 2
+	local width = Font.getTextWidth(FONT16, text)
+	if orientation == "Vertical" then
+		Font.print(FONT16, 960 - middle - width / 2, 262, text, COLOR_FONT)
+	else
+		Font.print(FONT16, 480 - width / 2, middle - 10, text, COLOR_FONT)
+	end
+end
+
+---@param key string
+---@return string
+local function wtText(key)
+	return Language[Settings.Language].READER[key] or Language.English.READER[key]
+end
+
+local function wtDraw()
+	local count = allPages.Count or 0
+	local width = wtStripWidth()
+	local screen = wtScreenLength()
+	local zone = screen * WT_ZONE
+	local dots = string.rep(".", math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
+	local pos = -wt.Offset * width
+	if wt.Anchor == 1 and pos > 0 then
+		local previous = Chapters[currentChapterNumber - 1]
+		wtPrint(previous and string.format(wtText("WEBTOON_PREV"), previous.Name or "") or wtText("WEBTOON_FIRST"), pos - zone, zone)
+	end
+	for n = wt.Anchor, count do
+		if pos >= screen then
+			break
+		end
+		local page = allPages[n]
+		local length = wtRatio(n) * width
+		local top = math.floor(pos + 0.5)
+		local image = page.Image
+		if image and image.Width and image.Width > 0 then
+			local zoom = width / image.Width
+			if image.Parts then
+				-- tall picture loaded in slices
+				for k = 1, image.Parts do
+					local part = image[k]
+					local partTop = top + (k - 1) * image.SliceHeight * zoom
+					local partHeight = part and part.e and Graphics.getImageHeight(part.e) or image.SliceHeight
+					if partTop < screen and partTop + partHeight * zoom > 0 then
+						if part and part.e then
+							wtDrawTexture(part.e, partTop, image.Width, partHeight, zoom)
+						else
+							wtPrint((page.LoadFailed and wtText("LOAD_FAILED")) or (wtText("LOADING_SEGMENT") .. dots), partTop, partHeight * zoom)
+						end
+					end
+				end
+			elseif type(image.e or image) == "table" then
+				-- animated picture
+				local allDelay = 0
+				for k = 1, #image do
+					allDelay = allDelay + image[k].Delay
+				end
+				local animTimer = allDelay > 0 and Timer.getTime(GlobalTimer) % allDelay or 0
+				local frame = 1
+				for k = 1, #image do
+					if animTimer > image[k].Delay then
+						frame = frame + 1
+						animTimer = animTimer - image[k].Delay
+					else
+						break
+					end
+				end
+				if image[frame] and image[frame].Image and image[frame].Image.e then
+					wtDrawTexture(image[frame].Image.e, top, image.Width, image.Height, zoom)
+				end
+			elseif image.e then
+				wtDrawTexture(image.e, top, image.Width, image.Height, zoom)
+			end
+		else
+			wtPrint(page.LoadFailed and wtText("LOAD_FAILED") or (wtText("LOADING_PAGE") .. dots), top, length)
+		end
+		pos = pos + length
+	end
+	if pos < screen then
+		local nextChapter = Chapters[currentChapterNumber + 1]
+		wtPrint(nextChapter and string.format(wtText("WEBTOON_NEXT"), nextChapter.Name or "") or wtText("WEBTOON_LAST"), pos, zone)
+	end
+end
+
+---Touches and buttons while reading in webtoon mode
+local function wtInput(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
+	if ContextMenu and touch.x and touch.y < 80 * MenuFade and not oldTouch.x then
+		if touch.x > 960 - 88 then
+			if allPages[allPages.Page or -1] and (allPages[allPages.Page or -1].Link or allPages[allPages.Page or -1].Path) then
+				Extra.setChapters(Chapters[currentChapterNumber].Manga, Chapters[currentChapterNumber], allPages[allPages.Page])
+			end
+		elseif touch.x > 960 - 88 - 88 then
+			if allPages[allPages.Page or -1] then
+				wtFree(allPages.Page)
+			end
+		end
+	end
+	if touch.x ~= nil or pad ~= 0 then
+		Timer.reset(hideCounterTimer)
+	end
+	local vertical = orientation == "Vertical"
+	if touch.x and touch.y and (not ContextMenu or (touch.y < 544 - 80 and touch.y > 80) and (not oldTouch.y or (oldTouch.y < 544 - 80 and oldTouch.y > 80))) then
+		if touch2.x and oldTouch2.x and oldTouch.x then
+			-- pinch changes strip width
+			touchMode = TOUCH_MULTI
+			local distance = math.sqrt((touch.x - touch2.x) ^ 2 + (touch.y - touch2.y) ^ 2)
+			local oldDistance = math.sqrt((oldTouch.x - oldTouch2.x) ^ 2 + (oldTouch.y - oldTouch2.y) ^ 2)
+			if oldDistance > 0 then
+				wtSetScale(wt.Scale * distance / oldDistance)
+			end
+			wt.Vel, wt.Glide = 0, 0
+		elseif touchMode ~= TOUCH_MULTI then
+			if touchMode == TOUCH_IDLE then
+				touchTemp.x = touch.x
+				touchTemp.y = touch.y
+				touchMode = TOUCH_READ
+				wt.Vel, wt.Glide = 0, 0
+				dragVelY = 0
+			end
+			if touchMode == TOUCH_READ and math.abs(touch.x - touchTemp.x) + math.abs(touch.y - touchTemp.y) > 10 then
+				touchMode = TOUCH_MOVE
+			end
+			if touchMode == TOUCH_MOVE and oldTouch.x then
+				local delta = vertical and (touch.x - oldTouch.x) or (oldTouch.y - touch.y)
+				wtScroll(delta)
+				dragVelY = dragVelY * 0.3 + delta * 0.7
+				wt.Moved = true
+			end
+		end
+	elseif ContextMenu and ((touch.y and (touch.y >= 544 - 80 or touch.y <= 80)) or (oldTouch.y and (oldTouch.y >= 544 - 80 or oldTouch.y <= 80))) then
+		do
+		end
+	else
+		if touchMode == TOUCH_MOVE then
+			wt.Vel = dragVelY
+		elseif touchMode == TOUCH_READ and oldTouch.x then
+			local fromTop = vertical and (960 - oldTouch.x) or oldTouch.y
+			local edge = vertical and 180 or 120
+			local middle = wtScreenLength() / 2
+			if Settings.PressEdgesToChangePage and fromTop > middle + edge then
+				wtJump(1)
+			elseif Settings.PressEdgesToChangePage and fromTop < middle - edge then
+				wtJump(-1)
+			else
+				toggleContextMenu = true
+				Timer.reset(ToggleContextMenuTimer)
+			end
+		end
+		if touchMode ~= TOUCH_LOCK then
+			touchMode = TOUCH_IDLE
+		end
+	end
+	if not ContextMenu then
+		local downKey = vertical and SCE_CTRL_LEFT or SCE_CTRL_DOWN
+		local upKey = vertical and SCE_CTRL_RIGHT or SCE_CTRL_UP
+		if Controls.check(pad, downKey) or Controls.check(pad, upKey) then
+			wt.Hold = wt.Hold + 1
+			local speed = math.min(6 + wt.Hold * 0.6, 24)
+			wt.Vel = Controls.check(pad, downKey) and speed or -speed
+			wt.Glide = 0
+			wt.Moved = true
+		else
+			wt.Hold = 0
+		end
+		if Controls.check(pad, SCE_CTRL_RTRIGGER) and not Controls.check(oldPad, SCE_CTRL_RTRIGGER) then
+			wtJump(1)
+		elseif Controls.check(pad, SCE_CTRL_LTRIGGER) and not Controls.check(oldPad, SCE_CTRL_LTRIGGER) then
+			wtJump(-1)
+		end
+		local x, y = Controls.readLeftAnalog()
+		local stick = vertical and (127 - x) or (y - 127)
+		if math.abs(stick) > SCE_LEFT_STICK_DEADZONE then
+			wt.Vel = SCE_LEFT_STICK_SENSITIVITY * 25 * (stick - SCE_LEFT_STICK_DEADZONE * math.sign(stick)) / (128 - SCE_LEFT_STICK_DEADZONE)
+			wt.Glide = 0
+			wt.Moved = true
+		end
+		if Controls.check(pad, SCE_CTRL_SQUARE) then
+			wtSetScale(wt.Scale * 0.98)
+		elseif Controls.check(pad, SCE_CTRL_TRIANGLE) then
+			wtSetScale(wt.Scale * 1.02)
+		end
+		if Controls.check(pad, SCE_CTRL_SELECT) and not Controls.check(oldPad, SCE_CTRL_SELECT) then
+			changeOrientation()
+		end
+	end
+end
+
+---Called when webtoon mode is turned off: page mode keeps only current page and pages next to it
+local function wtLeave()
+	for n = 1, allPages.Count or 0 do
+		if math.abs(n - allPages.Page) > 1 then
+			wtFree(n)
+		end
+		if allPages[n] then
+			allPages[n].WtQueued = nil
+		end
+	end
+	currentPageOffset.x, currentPageOffset.y = 0, 0
+	velX, velY, dragVelX, dragVelY = 0, 0, 0, 0
+	touchMode = TOUCH_IDLE
+	allPages.PrevPage = allPages.Page
+	if allPages[allPages.Page] then
+		loadPageImage(allPages.Page)
+	end
+end
+
+---Cross in reader: turns webtoon mode on or off for this manga (saved in its custom settings)
+local function wtToggle()
+	local manga = Chapters[currentChapterNumber] and Chapters[currentChapterNumber].Manga
+	if not manga then
+		return
+	end
+	local custom = CuSettings.load(manga)
+	if webtoon then
+		local back = custom.WebtoonPrev ~= "WEBTOON" and custom.WebtoonPrev or "Default"
+		if back == "Default" and Settings.ReaderDirection == "WEBTOON" then
+			back = "RIGHT"
+		end
+		CuSettings.set(manga, "WebtoonPrev", "Default")
+		CuSettings.set(manga, "ReaderDirection", back)
+	else
+		CuSettings.set(manga, "WebtoonPrev", custom.ReaderDirection)
+		CuSettings.set(manga, "ReaderDirection", Settings.ReaderDirection == "WEBTOON" and "Default" or "WEBTOON")
+	end
+	Reader.updateSettings()
+	Notifications.push(wtText(webtoon and "WEBTOON_ON" or "WEBTOON_OFF"))
+end
+
 local buttonTimer = Timer.new()
 local buttonTimeSpace = 800
 
 ---@param direction string | '"LEFT"' | '"RIGHT"'
 ---Turns the page according to the `direction`
 local function swipe(direction)
+	if webtoon then
+		wtSwipe(direction)
+		return
+	end
 	if orientation == "Horizontal" then
 		if direction == "LEFT" then
 			if is_down then
@@ -600,7 +1144,12 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 		end
 		exit()
 	end
-	if currentState == STATE_READING and allPages[allPages.Page] then
+	if currentState == STATE_READING and allPages[allPages.Page] and not ContextMenu and Controls.check(pad, SCE_CTRL_CROSS) and not Controls.check(oldPad, SCE_CTRL_CROSS) then
+		wtToggle()
+	end
+	if currentState == STATE_READING and allPages[allPages.Page] and webtoon then
+		wtInput(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
+	elseif currentState == STATE_READING and allPages[allPages.Page] then
 		if ContextMenu then
 			if touch.x and touch.y < 80 * MenuFade and not oldTouch.x then
 				if touch.x > 960 - 88 then
@@ -1077,7 +1626,7 @@ function Reader.update()
 			currentState = STATE_READING
 			local chapter = Chapters[currentChapterNumber]
 			allPages.Count = #chapter.Pages
-			if readDirection == "RIGHT" or is_down then
+			if readDirection ~= "LEFT" then
 				for i = 1, #chapter.Pages do
 					allPages[#allPages + 1] = {
 						chapter.Pages[i],
@@ -1098,7 +1647,7 @@ function Reader.update()
 					}
 				end
 			end
-			if readDirection == "RIGHT" or is_down then
+			if readDirection ~= "LEFT" then
 				startPage = startPage and startPage > 0 and startPage <= allPages.Count and startPage or startPage == false and -1 or nil
 				if startPage == -1 then
 					startPage = false
@@ -1123,6 +1672,7 @@ function Reader.update()
 				elseif startPage == false then
 					allPages.Page = allPages.Count + 1
 					changePage(allPages.Count)
+					wtAlignBottom = true
 				else
 					allPages.Page = 0
 					changePage(1)
@@ -1165,6 +1715,11 @@ function Reader.update()
 		if not allPages[allPages.Page] then
 			return
 		end
+		if webtoon then
+			if wtUpdate() then
+				return
+			end
+		else
 		gesture_touch_update()
 		if allPages.PrevPage and allPages.PrevPage ~= allPages.Page and (((is_down and currentPageOffset.y or currentPageOffset.x) >= 0 and allPages.PrevPage > allPages.Page or (is_down and currentPageOffset.y or currentPageOffset.x) <= 0 and allPages.PrevPage < allPages.Page) and orientation == "Horizontal" or ((is_down and -currentPageOffset.x or currentPageOffset.y) >= 0 and allPages.PrevPage > allPages.Page or (is_down and -currentPageOffset.x or currentPageOffset.y) <= 0 and allPages.PrevPage < allPages.Page) and orientation == "Vertical") then
 			if allPages.PrevPage > 0 and allPages.PrevPage <= #allPages then
@@ -1572,6 +2127,7 @@ function Reader.update()
 				end
 			end
 		end
+		end -- page mode
 		if Timer.getTime(hideCounterTimer) > 1500 or MenuFade > 0 then
 			counterShift = math.max(counterShift - 1.5, -30)
 		else
@@ -1607,6 +2163,10 @@ function Reader.draw()
 		Font.print(FONT16, 480 - Font.getTextWidth(FONT16, prepare_message) / 2, 284, prepare_message, COLOR_FONT)
 	elseif currentState == STATE_READING then
 		local o = readDirection == "LEFT" and {1, -1, 0} or {-1, 1, 0}
+		if webtoon then
+			wtDraw()
+			o = {}
+		end
 		for j = 1, #o do
 			local i = o[j]
 			local page = allPages[allPages.Page + i]
@@ -1818,6 +2378,10 @@ function Reader.loadChapter(chapter)
 	if Chapters and Chapters[currentChapterNumber] then
 		ParserManager.remove(Chapters[currentChapterNumber].Pages)
 	end
+	-- free pictures of chapter that is closed now (and stop their loading), so new chapter has memory for its pages
+	for i = 1, #allPages do
+		deletePageImage(i)
+	end
 	currentChapterNumber = chapter
 	Chapters[chapter].Pages = {}
 	allPages = {
@@ -1836,13 +2400,15 @@ end
 function Reader.updateSettings()
 	local settings = CuSettings.load(Chapters[1].Manga)
 	local old_read_dir = readDirection
+	local wasWebtoon = webtoon
 	if settings then
 		readDirection = settings.ReaderDirection == "Default" and Settings.ReaderDirection or settings.ReaderDirection
 		is_down = readDirection == "DOWN"
+		webtoon = readDirection == "WEBTOON"
 		applyOrientationSetting(settings.Orientation == "Default" and Settings.Orientation or settings.Orientation)
 		autozoom = settings.ZoomReader == "Default" and Settings.ZoomReader or settings.ZoomReader
 	end
-	if old_read_dir == "LEFT" and readDirection ~= old_read_dir or (old_read_dir == "RIGHT" or old_read_dir == "DOWN") and readDirection == "LEFT" then
+	if old_read_dir == "LEFT" and readDirection ~= old_read_dir or old_read_dir ~= "LEFT" and readDirection == "LEFT" then
 		if allPages and allPages.Count and allPages.Page and allPages.PrevPage then
 			local i, j = 1, allPages.Count
 			while i < j do
@@ -1866,6 +2432,15 @@ function Reader.updateSettings()
 		end
 	end
 	updateMeasurements()
+	if webtoon ~= wasWebtoon and currentState == STATE_READING and allPages.Count then
+		if webtoon then
+			-- strip starts at top of current page
+			wt.Pages = nil
+			touchMode = TOUCH_IDLE
+		else
+			wtLeave()
+		end
+	end
 end
 
 function Reader.load(chapters, num)
@@ -1882,6 +2457,9 @@ function Reader.load(chapters, num)
 		is_down = readDirection == "DOWN"
 		autozoom = settings.ZoomReader == "Default" and Settings.ZoomReader or settings.ZoomReader
 	end
+	webtoon = readDirection == "WEBTOON"
+	wt.Pages = nil
+	wtAlignBottom = false
 	Chapters = chapters
 	startPage = Cache.getBookmark(chapters[num])
 	if startPage == true or startPage == nil then

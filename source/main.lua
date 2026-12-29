@@ -151,7 +151,8 @@ local function preloadData()
 	Menu.setMode("LIBRARY")
 	Panel.show()
 	coroutine.yield("Checking for update")
-	suc, err = pcall(SettingsFunctions.CheckUpdate)
+	-- silent: at start only a found update is shown
+	suc, err = pcall(SettingsFunctions.CheckUpdate, true)
 	if not suc then
 		logger:error(err)
 	end

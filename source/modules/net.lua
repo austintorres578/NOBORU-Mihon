@@ -397,6 +397,13 @@ function Threads.update()
 			else
 				mark_image_failed(currentTask)
 				uniques[currentTask.UniqueKey] = nil
+				-- task failed for good (no tries left): tell whoever is waiting for it
+				if currentTask.OnFail then
+					local ok, failErr = pcall(currentTask.OnFail, err)
+					if not ok then
+						logger:error("OnFail: " .. tostring(failErr))
+					end
+				end
 			end
 			currentTask = nil
 		end
@@ -489,6 +496,7 @@ local function taskete(uniqueKey, t, foo)
 		Animated = t.Animated,
 		OnComplete = t.OnComplete,
 		OnFinalComplete = t.OnFinalComplete,
+		OnFail = t.OnFail,
 		Extract = t.Extract,
 		Path = t.Path and (t.Path:find("^...?0:") and t.Path or ("ux0:data/noboru/" .. t.Path)) or IMAGE_CACHE_PATH,
 		Retry = 3,

@@ -2,7 +2,7 @@ Settings = {
 	Language = "Default",
 	Theme = "Light",
 	-- Noboru-Mihon version, must be same as tag of GitHub release (see UPDATE_REPOSITORY)
-	Version = 0.96,
+	Version = 0.97,
 	NSFW = false,
 	Orientation = "Auto",
 	ZoomReader = "Smart",
@@ -150,6 +150,7 @@ end
 local settingsListTree = {
 	"Language",
 	"ChangeUI",
+	"CheckUpdate",
 	"Library",
 	"Catalogs",
 	"Reader",
@@ -284,7 +285,7 @@ function settings.load()
 				setSetting(new, "SkipFontLoad", { true, false })
 				setSetting(new, "Orientation", { "Horizontal", "Vertical", "Auto" })
 				setSetting(new, "ZoomReader", { "Width", "Height", "Smart" })
-				setSetting(new, "ReaderDirection", { "LEFT", "RIGHT", "DOWN" })
+				setSetting(new, "ReaderDirection", { "LEFT", "RIGHT", "DOWN", "WEBTOON" })
 				setSetting(new, "KeyType", { "JP", "EU" })
 				setSetting(new, "HideInOffline", { true, false })
 				setSetting(new, "DoubleTapReader", { true, false })
@@ -558,7 +559,7 @@ SettingsFunctions = {
 		settings.ZoomReader = table.next(settings.ZoomReader, { "Width", "Height", "Smart" })
 	end,
 	ReaderDirection = function()
-		settings.ReaderDirection = table.next(settings.ReaderDirection, { "LEFT", "RIGHT", "DOWN" })
+		settings.ReaderDirection = table.next(settings.ReaderDirection, { "LEFT", "RIGHT", "DOWN", "WEBTOON" })
 	end,
 	DoubleTapReader = function()
 		settings.DoubleTapReader = not settings.DoubleTapReader
@@ -578,8 +579,21 @@ SettingsFunctions = {
 	ClearChapters = function()
 		ChapterSaver.clear()
 	end,
-	CheckUpdate = function()
+	---@param silent boolean | nil
+	---Checks GitHub for new release. `silent` (check at app start) only tells when update is found,
+	---otherwise (button in settings) result is always shown: checking, up to date or couldn't check
+	CheckUpdate = function(silent)
+		local function tell(key)
+			if not silent then
+				Notifications.push(Language[settings.Language].SETTINGS[key] or Language.English.SETTINGS[key])
+			end
+		end
 		if Threads.netActionUnSafe(Network.isWifiEnabled) then
+			if Threads.check("CheckLatestVersion") then
+				tell("CheckingForUpdates")
+				return
+			end
+			tell("CheckingForUpdates")
 			local file = {}
 			Threads.insertTask(
 				"CheckLatestVersion",
@@ -590,14 +604,20 @@ SettingsFunctions = {
 					Index = "string",
 					Header1 = "Accept: application/vnd.github+json",
 					Header2 = "X-GitHub-Api-Version: 2022-11-28",
+					OnFail = function()
+						tell("UpdateCheckFailed")
+					end,
 					OnComplete = function()
 						local ok, release = pcall(decode_json, file.string or "")
 						if not ok or type(release) ~= "table" then
+							tell("UpdateCheckFailed")
 							return
 						end
 
 						local latestVersion = tonumber(release.tag_name)
 						if latestVersion == nil then
+							-- GitHub answered with error (like too many checks in an hour)
+							tell("UpdateCheckFailed")
 							return
 						end
 
@@ -610,6 +630,13 @@ SettingsFunctions = {
 							end
 						end
 						if not vpkLink then
+							if latestVersion > tonumber(settings.Version) then
+								-- release is there but its .vpk isn't uploaded yet
+								tell("UpdateCheckFailed")
+							else
+								settings.LateVersion = latestVersion
+								tell("VersionIsUpToDate")
+							end
 							return
 						end
 
@@ -627,6 +654,8 @@ SettingsFunctions = {
 						if settings.LateVersion and settings.Version and tonumber(settings.LateVersion) > tonumber(settings.Version) then
 							Changes.load(Language[settings.Language].NOTIFICATIONS.NEW_UPDATE_AVAILABLE .. " : " .. settings.LateVersion .. "\n" .. Language[settings.Language].SETTINGS.CurrentVersionIs .. settings.Version .. "\n\n" .. changesText)
 							Notifications.push(Language[settings.Language].NOTIFICATIONS.NEW_UPDATE_AVAILABLE .. " " .. settings.LateVersion)
+						else
+							tell("VersionIsUpToDate")
 						end
 					end
 				}
