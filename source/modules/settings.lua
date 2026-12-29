@@ -1,7 +1,8 @@
 Settings = {
 	Language = "Default",
 	Theme = "Light",
-	Version = 0.921,
+	-- Noboru-Mihon version, must be same as tag of GitHub release (see UPDATE_REPOSITORY)
+	Version = 0.93,
 	NSFW = false,
 	Orientation = "Auto",
 	ZoomReader = "Smart",
@@ -497,6 +498,11 @@ local lastVpkLink
 local lastVpkSize = "NaN"
 local changesText
 
+---GitHub repository whose latest release is checked for app updates.
+---Release tag must be a number bigger than `Settings.Version` (like "0.93"), with `.vpk` file attached,
+---release text is shown on Vita as list of changes (made by .github/workflows/release.yml)
+local UPDATE_REPOSITORY = "austintorres578/NOBORU-Mihon"
+
 ---Starting update for NOBORU Application
 function settings.updateApp()
 	if Threads.netActionUnSafe(Network.isWifiEnabled) then
@@ -579,7 +585,7 @@ SettingsFunctions = {
 				"CheckLatestVersion",
 				{
 					Type = "StringRequest",
-					Link = "https://api.github.com/repos/Creckeryop/NOBORU/releases/latest",
+					Link = "https://api.github.com/repos/" .. UPDATE_REPOSITORY .. "/releases/latest",
 					Table = file,
 					Index = "string",
 					Header1 = "Accept: application/vnd.github+json",

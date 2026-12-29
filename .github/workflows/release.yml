@@ -1,0 +1,53 @@
+# Builds Noboru-Mihon.vpk and publishes GitHub release when version tag (like "0.94") is pushed.
+# Noboru-Mihon on Vita checks latest release of this repository for updates
+# and shows release text as list of changes.
+#
+# To release:
+#   1. Set same version in source/modules/settings.lua (Version = 0.94)
+#   2. git tag -a 0.94 -m "What changed (shown on Vita)"
+#   3. git push origin master 0.94
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that tag matches app version
+        run: |
+          CODE_VERSION=$(grep -oP '^\s*Version = \K[0-9.]+' source/modules/settings.lua | head -1)
+          if [ "$GITHUB_REF_NAME" != "$CODE_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match Version = $CODE_VERSION in source/modules/settings.lua"
+            exit 1
+          fi
+
+      - name: Build VPK
+        run: |
+          cd source
+          zip -r -9 ../Noboru-Mihon.vpk .
+
+      - name: Get release notes from tag message
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.txt
+          if [ ! -s notes.txt ]; then
+            git log -1 --format=%B > notes.txt
+          fi
+          cat notes.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Noboru-Mihon.vpk \
+            --title "Noboru-Mihon $GITHUB_REF_NAME" \
+            --notes-file notes.txt

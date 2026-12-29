@@ -9,8 +9,62 @@ local animationTimer = Timer.new()
 local is_active = false
 local is_app_updating = false
 
+---Text area of window
+local TEXT_WIDTH = 820
+local MAX_WINDOW_HEIGHT = 524
+
+---@param text string
+---@param maxWidth number
+---@return string[]
+---Splits `text` to lines that fit `maxWidth` (by words, so UTF-8 text isn't cut)
+local function wrapLines(text, maxWidth)
+	local lines = {}
+	for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+		line = line:gsub("\r", "")
+		if Font.getTextWidth(FONT20, line) <= maxWidth then
+			lines[#lines + 1] = line
+		else
+			local current = ""
+			for word in line:gmatch("%S+") do
+				local candidate = current == "" and word or (current .. " " .. word)
+				if current ~= "" and Font.getTextWidth(FONT20, candidate) > maxWidth then
+					lines[#lines + 1] = current
+					current = word
+				else
+					current = candidate
+				end
+			end
+			lines[#lines + 1] = current
+		end
+	end
+	return lines
+end
+
+---@param text string
+---@param footer string
+---@return string
+---Wraps long lines of update description and cuts it, so window fits screen
+local function fitText(text, footer)
+	local lines = wrapLines(text, TEXT_WIDTH)
+	local result = table.concat(lines, "\n") .. footer
+	local cut = false
+	while #lines > 3 and Font.getTextHeight(FONT20, result) + 20 > MAX_WINDOW_HEIGHT do
+		lines[#lines] = nil
+		cut = true
+		result = table.concat(lines, "\n") .. "\n..." .. footer
+	end
+	if cut then
+		-- remove empty lines before "..."
+		while #lines > 3 and lines[#lines]:find("^%s*$") do
+			lines[#lines] = nil
+		end
+		result = table.concat(lines, "\n") .. "\n..." .. footer
+	end
+	return result
+end
+
 function Changes.load(string)
-	str = string .. "\n\n" .. Language[Settings.Language].MESSAGE.PRESS_TO_UPDATE
+	str = fitText(string, "\n\n" .. Language[Settings.Language].MESSAGE.PRESS_TO_UPDATE)
 	is_active = true
 	yFinal = (544 - (Font.getTextHeight(FONT20, str) + 20)) / 2
 	Timer.reset(animationTimer)
