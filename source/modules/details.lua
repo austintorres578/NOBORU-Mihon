@@ -41,6 +41,9 @@ local chapterNameTickerTimer = Timer.new()
 local is_notification_showed = false
 local is_description_expanded = false
 local is_chapter_list_loaded_offline = false
+
+---`true` if chapter list was loaded from cache with not downloaded chapters hidden (`Settings.HideInOffline`)
+local is_chapter_list_hidden_offline = false
 local is_chapter_list_ready = false
 
 local chaptersList = {}
@@ -56,6 +59,398 @@ local detailsSelector =
 	end
 )
 
+---Rows of chapters list that are shown on screen (filters and sorting applied)
+---
+---`chaptersView[row]` is index of chapter in `chaptersList`
+local chaptersView = {}
+local is_chapters_view_dirty = true
+local chaptersViewBuiltForCount = -1
+local chaptersViewDownloadsCount = -1
+
+---Custom settings of selected manga (chapter sorting and filters), see `CuSettings`
+local chapterSettings = nil
+
+---Selection mode (select several chapters and apply action to all of them)
+local is_selection_mode = false
+local selectedChapters = {}
+local selectedChaptersCount = 0
+local selectionAnchor = nil
+
+---Index (in `chaptersList`) of chapter that was highlighted when chapters menu was opened
+local menuChapterIndex = nil
+
+---Chapters menu filter options and names of custom settings they change
+local CHAPTER_MENU_FILTERS = {
+	FilterHideRead = "HideRead",
+	FilterDownloaded = "DownloadedOnly",
+	FilterStarred = "StarredOnly"
+}
+
+---@param section string
+---@param key any
+---@return string
+---Gives localized string from `Language[Settings.Language][section][key]`, falls back to English and then to `key`
+local function getText(section, key)
+	local lang = Language[Settings.Language]
+	return lang and lang[section] and lang[section][key] or Language.English[section] and Language.English[section][key] or tostring(key)
+end
+
+---@return '"1->N"' | '"N->1"'
+---Gives chapter sorting for selected manga (custom or global)
+local function getChapterSorting()
+	local sorting = chapterSettings and chapterSettings.ChapterSorting
+	if sorting == "1->N" or sorting == "N->1" then
+		return sorting
+	end
+	return Settings.ChapterSorting
+end
+
+---@param name string
+---@return boolean
+---Checks if chapter filter `name` ("HideRead", "DownloadedOnly", "StarredOnly") is enabled for selected manga
+local function isChapterFilterOn(name)
+	if name == "DownloadedOnly" and selectedManga and selectedManga.ParserID == "IMPORTED" then
+		return false
+	end
+	return chapterSettings ~= nil and chapterSettings[name] == "On"
+end
+
+---@return boolean
+local function isAnyChapterFilterOn()
+	return isChapterFilterOn("HideRead") or isChapterFilterOn("DownloadedOnly") or isChapterFilterOn("StarredOnly")
+end
+
+---Clears selected chapters
+local function clearSelection()
+	selectedChapters = {}
+	selectedChaptersCount = 0
+	selectionAnchor = nil
+end
+
+---Leaves selection mode
+local function exitSelectionMode()
+	is_selection_mode = false
+	clearSelection()
+end
+
+---Rebuilds `chaptersView` from `chaptersList`
+local function rebuildChaptersView()
+	local hideRead = isChapterFilterOn("HideRead")
+	local downloadedOnly = isChapterFilterOn("DownloadedOnly")
+	local starredOnly = isChapterFilterOn("StarredOnly")
+	local descending = getChapterSorting() == "N->1"
+	local count = #chaptersList
+	local view = {}
+	for n = 1, count do
+		local i = descending and count - n + 1 or n
+		local chapter = chaptersList[i]
+		local hidden = hideRead and Cache.isRead(chapter) or downloadedOnly and not ChapterSaver.check(chapter) or starredOnly and not Cache.isStarred(chapter)
+		if not hidden then
+			view[#view + 1] = i
+		end
+	end
+	chaptersView = view
+	chaptersViewBuiltForCount = count
+	is_chapters_view_dirty = false
+end
+
+---Rebuilds `chaptersView` only when something that affects it has changed
+local function updateChaptersView()
+	local downloadsCount = -1
+	if isChapterFilterOn("DownloadedOnly") then
+		downloadsCount = #ChapterSaver.getDownloadingList()
+	end
+	if chaptersViewBuiltForCount ~= #chaptersList and is_selection_mode then
+		clearSelection()
+	end
+	if is_chapters_view_dirty or chaptersViewBuiltForCount ~= #chaptersList or downloadsCount ~= chaptersViewDownloadsCount then
+		chaptersViewDownloadsCount = downloadsCount
+		rebuildChaptersView()
+	end
+end
+
+---@param row integer | nil
+---@return integer | nil
+---Gives index in `chaptersList` of chapter shown in `row`
+local function getChapterIndexByRow(row)
+	return row and chaptersView[row]
+end
+
+---@param chapter table | nil
+---@param value boolean
+local function setChapterSelected(chapter, value)
+	if chapter and (selectedChapters[chapter] == true) ~= value then
+		selectedChapters[chapter] = value or nil
+		selectedChaptersCount = selectedChaptersCount + (value and 1 or -1)
+	end
+end
+
+---@param index integer | nil
+---Selects / Deselects `chaptersList[index]`
+local function toggleChapterSelection(index)
+	local chapter = index and chaptersList[index]
+	if chapter then
+		setChapterSelected(chapter, not selectedChapters[chapter])
+		selectionAnchor = chapter
+	end
+end
+
+---@param index integer | nil
+---Selects all shown chapters between last toggled chapter and `chaptersList[index]`
+local function selectChaptersRange(index)
+	local chapter = index and chaptersList[index]
+	if not chapter then
+		return
+	end
+	local anchorRow, currentRow
+	for row = 1, #chaptersView do
+		local c = chaptersList[chaptersView[row]]
+		if c == selectionAnchor then
+			anchorRow = row
+		end
+		if c == chapter then
+			currentRow = row
+		end
+	end
+	if anchorRow and currentRow then
+		for row = math.min(anchorRow, currentRow), math.max(anchorRow, currentRow) do
+			setChapterSelected(chaptersList[chaptersView[row]], true)
+		end
+		selectionAnchor = chapter
+	else
+		toggleChapterSelection(index)
+	end
+end
+
+---@return table
+---Gives list of selected chapters in reading order
+local function getSelectedChapters()
+	local list = {}
+	for i = 1, #chaptersList do
+		if selectedChapters[chaptersList[i]] then
+			list[#list + 1] = chaptersList[i]
+		end
+	end
+	return list
+end
+
+---Makes sure selected manga and its chapters are in cache, so bookmarks can be saved
+local function prepareMangaCache()
+	Cache.addManga(selectedManga, chaptersList)
+	if not Cache.BookmarksLoaded(selectedManga) then
+		Cache.loadBookmarks(selectedManga)
+	end
+end
+
+---Recalculates everything that depends on read state of chapters
+local function onReadStateChanged()
+	is_chapters_view_dirty = true
+	continueChapterNumber = nil
+end
+
+---@param chapters table
+---@param isRead boolean
+local function markChaptersRead(chapters, isRead)
+	if #chapters > 0 then
+		prepareMangaCache()
+		Cache.setChaptersRead(selectedManga, chapters, isRead, chaptersList)
+		onReadStateChanged()
+	end
+end
+
+---@param chapters table
+---@param isStarred boolean
+local function starChapters(chapters, isStarred)
+	if #chapters > 0 then
+		prepareMangaCache()
+		Cache.setChaptersStarred(selectedManga, chapters, isStarred)
+		is_chapters_view_dirty = true
+	end
+end
+
+---@param chapters table
+---Downloads all `chapters` that are not downloaded yet
+local function downloadChapters(chapters)
+	if not Threads.netActionUnSafe(Network.isWifiEnabled) then
+		Notifications.pushUnique(getText("SETTINGS", "NoConnection"))
+		return
+	end
+	Cache.addManga(selectedManga, chaptersList)
+	Cache.makeHistory(selectedManga)
+	for i = 1, #chapters do
+		local chapter = chapters[i]
+		if not ChapterSaver.is_downloading(chapter) and not ChapterSaver.check(chapter) then
+			ChapterSaver.downloadChapter(chapter, true)
+		end
+	end
+end
+
+---@param chapters table
+---Cancels downloading and deletes saved `chapters`
+local function deleteChapters(chapters)
+	ChapterSaver.stopList(chapters, true)
+	for i = 1, #chapters do
+		ChapterSaver.delete(chapters[i], true)
+	end
+	is_chapters_view_dirty = true
+end
+
+---Toggles chapter sorting of selected manga (stored as custom setting, "Default" if it matches global setting)
+local function toggleChapterSorting()
+	local newSorting = getChapterSorting() == "1->N" and "N->1" or "1->N"
+	CuSettings.set(selectedManga, "ChapterSorting", newSorting == Settings.ChapterSorting and "Default" or newSorting)
+	is_chapters_view_dirty = true
+end
+
+---@return table | nil
+local function getMenuChapter()
+	return menuChapterIndex and chaptersList[menuChapterIndex]
+end
+
+---@param key string
+---@return string | nil
+---Gives label for chapters menu option `key` (`nil` means use default label from Extra)
+local function getChapterMenuLabel(key)
+	local filter = CHAPTER_MENU_FILTERS[key]
+	if filter then
+		return getText("EXTRA", key) .. ": " .. getText("YORN", isChapterFilterOn(filter))
+	elseif key == "ChapterToggleRead" then
+		local chapter = getMenuChapter()
+		return getText("EXTRA", chapter and Cache.isRead(chapter) and "MarkChapterUnread" or "MarkChapterRead")
+	elseif key == "ChapterToggleStar" then
+		local chapter = getMenuChapter()
+		return getText("EXTRA", chapter and Cache.isStarred(chapter) and "UnstarChapter" or "StarChapter")
+	elseif Language.English.EXTRA[key] then
+		return getText("EXTRA", key)
+	end
+	return nil
+end
+
+---@param key string
+---@return nil | '"stay"' | '"close"'
+---Handles chapters menu option `key`, `nil` means option is handled by Extra itself
+local function onChapterMenuAction(key)
+	local chapter = getMenuChapter()
+	if key == "ChapterToggleRead" then
+		if chapter then
+			markChaptersRead({chapter}, not Cache.isRead(chapter))
+		end
+		return "close"
+	elseif key == "ChapterMarkPrevious" then
+		if menuChapterIndex then
+			local list = {}
+			for i = 1, menuChapterIndex - 1 do
+				list[#list + 1] = chaptersList[i]
+			end
+			markChaptersRead(list, true)
+		end
+		return "close"
+	elseif key == "ChapterToggleStar" then
+		if chapter then
+			starChapters({chapter}, not Cache.isStarred(chapter))
+		end
+		return "close"
+	elseif key == "SelectChapters" then
+		is_selection_mode = true
+		clearSelection()
+		toggleChapterSelection(menuChapterIndex)
+		return "close"
+	elseif key == "MarkAllRead" then
+		markChaptersRead(chaptersList, true)
+		return "close"
+	elseif key == "EditCategories" then
+		LibraryUI.openMangaCategories(selectedManga)
+		return "stay"
+	elseif CHAPTER_MENU_FILTERS[key] then
+		local filter = CHAPTER_MENU_FILTERS[key]
+		CuSettings.set(selectedManga, filter, isChapterFilterOn(filter) and "Default" or "On")
+		is_chapters_view_dirty = true
+		return "stay"
+	elseif key == "SelectAll" or key == "InvertSelection" then
+		for row = 1, #chaptersView do
+			local c = chaptersList[chaptersView[row]]
+			setChapterSelected(c, key == "SelectAll" or not selectedChapters[c])
+		end
+		return "close"
+	elseif key == "SelectionMarkRead" then
+		markChaptersRead(getSelectedChapters(), true)
+	elseif key == "SelectionMarkUnread" then
+		markChaptersRead(getSelectedChapters(), false)
+	elseif key == "SelectionStar" then
+		starChapters(getSelectedChapters(), true)
+	elseif key == "SelectionUnstar" then
+		starChapters(getSelectedChapters(), false)
+	elseif key == "SelectionDownload" then
+		downloadChapters(getSelectedChapters())
+	elseif key == "SelectionDelete" then
+		deleteChapters(getSelectedChapters())
+	elseif key ~= "ExitSelection" then
+		return nil
+	end
+	exitSelectionMode()
+	return "close"
+end
+
+---Opens chapters menu (Extra) with options for highlighted chapter, selection, filters and whole manga
+local function openChaptersMenu()
+	local imported = selectedManga.ParserID == "IMPORTED"
+	local items = {}
+	local function add(key)
+		items[#items + 1] = key
+	end
+	if is_selection_mode then
+		menuChapterIndex = nil
+		add("SelectionMarkRead")
+		add("SelectionMarkUnread")
+		add("SelectionStar")
+		add("SelectionUnstar")
+		if not imported then
+			add("SelectionDownload")
+			add("SelectionDelete")
+		end
+		add("SelectAll")
+		add("InvertSelection")
+		add("ExitSelection")
+	else
+		menuChapterIndex = getChapterIndexByRow(detailsSelector.getSelected())
+		if menuChapterIndex then
+			add("ChapterToggleRead")
+			add("ChapterMarkPrevious")
+			add("ChapterToggleStar")
+		end
+		add("SelectChapters")
+		if Shelf.check(selectedManga) then
+			add("EditCategories")
+		end
+		add("MarkAllRead")
+		add("ClearBookmarks")
+		add("FilterHideRead")
+		if not imported then
+			add("FilterDownloaded")
+		end
+		add("FilterStarred")
+		if not imported then
+			if selectedManga.BrowserLink then
+				add("OpenMangaInBrowser")
+			end
+			add("DownloadAll")
+			add("RemoveAll")
+			add("CancelAll")
+			add("ResetCover")
+		end
+	end
+	Extra.setChapters(
+		selectedManga,
+		chaptersList,
+		nil,
+		{
+			Items = items,
+			GetLabel = getChapterMenuLabel,
+			OnAction = onChapterMenuAction
+		}
+	)
+end
+
 ---Updates scrolling movement
 local function updateScrolling()
 	local selectedItem = detailsSelector.getSelected()
@@ -70,8 +465,8 @@ local function updateScrolling()
 	if slider.Y < -15 then
 		slider.Y = -15
 		slider.V = 0
-	elseif slider.Y > (#chaptersList * 80 - 464 + chaptersMaxHeightOffset) then
-		slider.Y = math.max(-15, #chaptersList * 80 - 464 + chaptersMaxHeightOffset)
+	elseif slider.Y > (#chaptersView * 80 - 464 + chaptersMaxHeightOffset) then
+		slider.Y = math.max(-15, #chaptersView * 80 - 464 + chaptersMaxHeightOffset)
 		slider.V = 0
 	end
 end
@@ -236,6 +631,10 @@ local function updateContinueChapterNumber()
 					break
 				end
 			end
+			-- Chapter list loaded offline can be missing not downloaded chapters, statistics would be wrong
+			if not is_chapter_list_hidden_offline then
+				LibraryView.setStats(selectedManga, chaptersList[1].Manga.Counter, #chaptersList)
+			end
 			if continueChapterNumber > 0 then
 				local continueChapterName = chaptersList[continueChapterNumber].Name or ("Chapter " .. continueChapterNumber)
 				maxChapterNameTickerTimeMs = 25 * string.len(continueChapterName)
@@ -246,6 +645,7 @@ local function updateContinueChapterNumber()
 	end
 	if Extra.doesBookmarksUpdate() then
 		continueChapterNumber = nil
+		is_chapters_view_dirty = true
 	end
 end
 
@@ -264,6 +664,12 @@ function Details.setManga(manga)
 		chaptersList = {}
 		detailsSelector:resetSelected()
 
+		chapterSettings = CuSettings.load(selectedManga)
+		chaptersView = {}
+		is_chapters_view_dirty = true
+		menuChapterIndex = nil
+		exitSelectionMode()
+
 		if Cache.isCached(selectedManga) and not Cache.BookmarksLoaded(selectedManga) then
 			Cache.loadBookmarks(selectedManga)
 		elseif Shelf.check(selectedManga) then
@@ -275,9 +681,11 @@ function Details.setManga(manga)
 		if Threads.netActionUnSafe(Network.isWifiEnabled) and GetParserByID(manga.ParserID) then
 			ParserManager.getChaptersAsync(manga, chaptersList)
 			is_chapter_list_loaded_offline = false
+			is_chapter_list_hidden_offline = false
 		else
 			chaptersList = Cache.loadChapters(manga)
 			is_chapter_list_loaded_offline = true
+			is_chapter_list_hidden_offline = Settings.HideInOffline == true
 		end
 		is_chapter_list_ready = false
 		is_notification_showed = false
@@ -300,6 +708,9 @@ local function addToLibrary()
 		Shelf.addManga(selectedManga)
 		Cache.addManga(selectedManga)
 		Notifications.push(Language[Settings.Language].NOTIFICATIONS.ADDED_TO_LIBRARY)
+		if Categories.count() > 0 then
+			LibraryUI.openMangaCategories(selectedManga)
+		end
 	end
 end
 
@@ -321,6 +732,7 @@ local function downloadChapter(item)
 			end
 		else
 			ChapterSaver.delete(item)
+			is_chapters_view_dirty = true
 		end
 	end
 end
@@ -335,6 +747,7 @@ local function readChapter(item)
 		Reader.load(chaptersList, item)
 		AppMode = READER
 		continueChapterNumber = nil
+		is_chapters_view_dirty = true
 	end
 end
 
@@ -352,11 +765,10 @@ function Details.input(oldPad, pad, oldTouch, touch)
 		elseif TOUCH_MODES.MODE ~= TOUCH_MODES.NONE and not touch.x then
 			if TOUCH_MODES.MODE == TOUCH_MODES.READ and oldTouch.x then
 				if oldTouch.x > 320 and oldTouch.x < 955 and oldTouch.y > 90 + chaptersMaxHeightOffset then
-					local id = math.floor((slider.Y + oldTouch.y - 20 - chaptersMaxHeightOffset) / 80)
-					if Settings.ChapterSorting == "N->1" then
-						id = #chaptersList - id + 1
-					end
-					if oldTouch.x < 866 or selectedManga.ParserID == "IMPORTED" then
+					local id = getChapterIndexByRow(math.floor((slider.Y + oldTouch.y - 20 - chaptersMaxHeightOffset) / 80))
+					if is_selection_mode then
+						toggleChapterSelection(id)
+					elseif oldTouch.x < 866 or selectedManga.ParserID == "IMPORTED" then
 						readChapter(id)
 					else
 						downloadChapter(id)
@@ -372,7 +784,7 @@ function Details.input(oldPad, pad, oldTouch, touch)
 		end
 		local is_description_scrollable = not (is_description_expanded and #descriptionWordList >= 13)
 		if is_description_scrollable then
-			detailsSelector:input(#chaptersList, oldPad, pad, touch.x)
+			detailsSelector:input(#chaptersView, oldPad, pad, touch.x)
 		else
 			if Controls.check(pad, SCE_CTRL_UP) then
 				descriptionMaxHeightOffset = math.max(descriptionMaxHeightOffset - 3, 0)
@@ -384,44 +796,48 @@ function Details.input(oldPad, pad, oldTouch, touch)
 			if oldTouch.x > 20 and oldTouch.x < 260 and oldTouch.y > 416 and oldTouch.y < 475 then
 				addToLibrary()
 			elseif oldTouch.x > 20 and oldTouch.x < 260 and oldTouch.y > 480 then
-				if continueChapterNumber then
+				if continueChapterNumber and not is_selection_mode then
 					readChapter(continueChapterNumber > 0 and continueChapterNumber or 1)
 				end
 			elseif oldTouch.x > 960 - 88 and oldTouch.y < 90 and is_chapter_list_ready and oldTouchMode == TOUCH_MODES.READ then
-				Extra.setChapters(selectedManga, chaptersList)
+				openChaptersMenu()
 			elseif oldTouch.x > 960 - 88 - 88 and oldTouch.y < 90 and oldTouchMode == TOUCH_MODES.READ then
-				SettingsFunctions.ChapterSorting()
-				Settings.save()
+				toggleChapterSorting()
 			end
 		elseif Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldPad, SCE_CTRL_TRIANGLE) then
 			addToLibrary()
 		elseif is_description_scrollable and Controls.check(pad, SCE_CTRL_CROSS) and not Controls.check(oldPad, SCE_CTRL_CROSS) then
-			local id = detailsSelector.getSelected()
-			if Settings.ChapterSorting == "N->1" then
-				id = #chaptersList - id + 1
+			local id = getChapterIndexByRow(detailsSelector.getSelected())
+			if is_selection_mode then
+				toggleChapterSelection(id)
+			else
+				readChapter(id)
 			end
-			readChapter(id)
 		elseif Controls.check(pad, SCE_CTRL_CIRCLE) and not Controls.check(oldPad, SCE_CTRL_CIRCLE) or (touch.x and not oldTouch.x and touch.x < 88 and touch.y < 90) then
-			status = "WAIT"
-			Loading.setStatus("NONE")
-			ParserManager.remove(chaptersList)
-			Timer.reset(fadeTimer)
-			oldFade = fade
-		elseif is_description_scrollable and Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldPad, SCE_CTRL_SQUARE) and selectedManga.ParserID ~= "IMPORTED" then
-			local id = detailsSelector.getSelected()
-			if Settings.ChapterSorting == "N->1" then
-				id = #chaptersList - id + 1
+			if is_selection_mode then
+				exitSelectionMode()
+			else
+				status = "WAIT"
+				Loading.setStatus("NONE")
+				ParserManager.remove(chaptersList)
+				Timer.reset(fadeTimer)
+				oldFade = fade
 			end
-			downloadChapter(id)
+		elseif is_description_scrollable and Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldPad, SCE_CTRL_SQUARE) and (is_selection_mode or selectedManga.ParserID ~= "IMPORTED") then
+			local id = getChapterIndexByRow(detailsSelector.getSelected())
+			if is_selection_mode then
+				selectChaptersRange(id)
+			else
+				downloadChapter(id)
+			end
 		elseif Controls.check(pad, SCE_CTRL_SELECT) and not Controls.check(oldPad, SCE_CTRL_SELECT) then
-			if continueChapterNumber then
+			if continueChapterNumber and not is_selection_mode then
 				readChapter(continueChapterNumber > 0 and continueChapterNumber or 1)
 			end
 		elseif Controls.check(pad, SCE_CTRL_START) and not Controls.check(oldPad, SCE_CTRL_START) and is_chapter_list_ready then
-			Extra.setChapters(selectedManga, chaptersList)
+			openChaptersMenu()
 		elseif Controls.check(pad, SCE_CTRL_RTRIGGER) and not Controls.check(oldPad, SCE_CTRL_RTRIGGER) and is_chapter_list_ready then
-			SettingsFunctions.ChapterSorting()
-			Settings.save()
+			toggleChapterSorting()
 		elseif Controls.check(pad, SCE_CTRL_LTRIGGER) and not Controls.check(oldPad, SCE_CTRL_LTRIGGER) and is_chapter_list_ready then
 			is_description_expanded = not is_description_expanded
 		end
@@ -431,11 +847,8 @@ function Details.input(oldPad, pad, oldTouch, touch)
 				TOUCH_MODES.MODE = TOUCH_MODES.SLIDE
 			else
 				if oldTouch.x and oldTouch.x > 320 and oldTouch.x < 900 and oldTouch.y > 90 + chaptersMaxHeightOffset then
-					local id = math.floor((slider.Y - 20 + oldTouch.y - chaptersMaxHeightOffset) / 80)
-					if Settings.ChapterSorting == "N->1" then
-						id = #chaptersList - id + 1
-					end
-					if chaptersList[id] then
+					local id = getChapterIndexByRow(math.floor((slider.Y - 20 + oldTouch.y - chaptersMaxHeightOffset) / 80))
+					if id and chaptersList[id] then
 						newItemID = id
 					end
 				end
@@ -458,6 +871,7 @@ function Details.update()
 	if status ~= "END" then
 		updateAnimations()
 		updateMangaDescriptionMaxHeight()
+		updateChaptersView()
 		updateScrolling()
 		updateChaptersList()
 		updateContinueChapterNumber()
@@ -520,10 +934,13 @@ function Details.draw()
 		DrawDetailsManga(MANGA_COVER_CENTER_POINT.x, MANGA_COVER_CENTER_POINT.y + 544 * (1 - M), selectedManga, 326 / MANGA_HEIGHT)
 		Graphics.fillRect(260, 890 - 18, 90, 95, backgroundColor)
 		Graphics.fillRect(260, 890 - 18, 95 + chaptersMaxHeightOffset, 544, backgroundColor)
-		local listCount = #chaptersList
+		local listCount = #chaptersView
 		for n = start, math.min(listCount, start + 8) do
 			if y + 80 > 95 + chaptersMaxHeightOffset then
-				local i = Settings.ChapterSorting ~= "N->1" and n or listCount - n + 1
+				local i = chaptersView[n]
+				if Cache.isStarred(chaptersList[i]) then
+					Graphics.fillRect(264, 269, y + 8, y + 72, Color.new(255, 196, 0, Alpha))
+				end
 				local bookmark = Cache.getBookmark(chaptersList[i])
 				if bookmark ~= nil and bookmark ~= true then
 					Font.print(FONT16, 290, y + 44, Language[Settings.Language].DETAILS.PAGE .. bookmark, textColor)
@@ -545,7 +962,10 @@ function Details.draw()
 		y = shift - slider.Y + start * 80 + chaptersMaxHeightOffset
 		for n = start, math.min(listCount, start + 8) do
 			if y + 80 > 95 + chaptersMaxHeightOffset then
-				local i = Settings.ChapterSorting ~= "N->1" and n or listCount - n + 1
+				local i = chaptersView[n]
+				if is_selection_mode and selectedChapters[chaptersList[i]] then
+					Graphics.fillRect(270, 945, y, y + 79, Color.new(66, 135, 245, 90 * M))
+				end
 				if selectedManga.ParserID ~= "IMPORTED" then
 					if ChapterSaver.check(chaptersList[i]) then
 						Graphics.drawImage(920 - 14 - 18, y + 40 - 12, crossIcon.e)
@@ -572,6 +992,10 @@ function Details.draw()
 		if status == "START" and #chaptersList == 0 and not ParserManager.check(chaptersList) and not is_notification_showed then
 			is_notification_showed = true
 			Notifications.push(Language[Settings.Language].WARNINGS.NO_CHAPTERS)
+		end
+		if #chaptersView == 0 and #chaptersList > 0 and not ParserManager.check(chaptersList) then
+			local hiddenText = getText("DETAILS", "ALL_CHAPTERS_HIDDEN")
+			Font.print(FONT16, (270 + 940) / 2 - Font.getTextWidth(FONT16, hiddenText) / 2, shift + 95 + chaptersMaxHeightOffset + 40, hiddenText, secondTextColor)
 		end
 		local item = detailsSelector.getSelected()
 		if item ~= 0 then
@@ -628,12 +1052,18 @@ function Details.draw()
 		Graphics.fillRect(88, 960 - 88 - 88, 0, 90, backgroundColor)
 		local mangaNameTickerX = maxMangaNameOffset * math.min(math.max(0, Timer.getTime(mangaNameTickerTimer) - 1500), maxMangaNameTickerTimeMs) / maxMangaNameTickerTimeMs
 		Font.print(BONT30, 88 - mangaNameTickerX, 70 * M - 63, selectedManga.Name, textColor)
-		Font.print(FONT16, 88, 70 * M - 22, selectedManga.RawLink, secondTextColor)
+		if is_selection_mode then
+			Font.print(FONT16, 88, 70 * M - 22, string.format(getText("DETAILS", "SELECTED_COUNT"), selectedChaptersCount), Color.new(66, 135, 245, Alpha))
+		elseif isAnyChapterFilterOn() then
+			Font.print(FONT16, 88, 70 * M - 22, string.format(getText("DETAILS", "FILTERED_COUNT"), #chaptersView, #chaptersList), Color.new(255, 196, 0, Alpha))
+		else
+			Font.print(FONT16, 88, 70 * M - 22, selectedManga.RawLink, secondTextColor)
+		end
 		Graphics.fillRect(0, 88, 0, 90, backgroundColor)
 		Graphics.drawImage(32, 90 * M - 50 - 12, BackIcon.e, COLOR_WHITE)
 		Graphics.fillRect(960 - 88 - 88, 960, 0, 90, backgroundColor)
-		if sortIcons[Settings.ChapterSorting] then
-			Graphics.drawImage(960 - 88 - 32 - 24, 33, sortIcons[Settings.ChapterSorting].e, textColor)
+		if sortIcons[getChapterSorting()] then
+			Graphics.drawImage(960 - 88 - 32 - 24, 33, sortIcons[getChapterSorting()].e, textColor)
 			Graphics.drawImage(960 - 88 - 32 - 24, 5 - (1 - M) * 32, ButtonsIcons.R.e)
 		end
 		if is_chapter_list_ready then
@@ -641,8 +1071,8 @@ function Details.draw()
 			Graphics.drawImage(960 - 32 - 24 - 20, 5 - (1 - M) * 32, ButtonsIcons.Start.e)
 		end
 		Graphics.fillRect(955, 960, 90, 544, backgroundColor)
-		if status == "START" and #chaptersList > 5 then
-			local h = #chaptersList * 80 / 454
+		if status == "START" and #chaptersView > 5 then
+			local h = #chaptersView * 80 / 454
 			Graphics.fillRect(955, 960, 90 + (slider.Y + 20) / h, 90 + (slider.Y + 464) / h, COLOR_GRAY)
 		end
 	end

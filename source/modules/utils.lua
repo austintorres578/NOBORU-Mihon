@@ -73,6 +73,27 @@ function it_utf8(str)
 	return string.gmatch(str, "([%z\1-\127\194-\244][\128-\191]*)")
 end
 
+---@param text string
+---@param maxBytes integer
+---@return string
+---Gives start of `text` that is not longer than `maxBytes` bytes and doesn't break UTF-8 characters
+---
+---(`string.sub` works with characters here and its second argument is count of characters, not end position)
+function Utf8Prefix(text, maxBytes)
+	if #text <= maxBytes then
+		return text
+	end
+	local parts, size = {}, 0
+	for c in it_utf8(text) do
+		if size + #c > maxBytes then
+			break
+		end
+		parts[#parts + 1] = c
+		size = size + #c
+	end
+	return table.concat(parts)
+end
+
 function string.sub(str, i, k)
 	k = k or -1
 	local text = {}

@@ -23,6 +23,10 @@ local removeDirectory = RemoveDirectory
 
 local is_history_updated = false
 
+---Key in bookmarks table that stores starred chapters
+---(chapter keys have all punctuation removed, so they can never collide with it)
+local STARRED_KEY = "__Starred"
+
 ---@param manga table
 ---@return string
 ---Gives key for a given `manga`
@@ -167,10 +171,100 @@ function Cache.BookmarksLoaded(manga)
 end
 
 ---@param manga table
----Clears bookmarks for given `manga`
+---Clears bookmarks (reading progress) for given `manga`, starred chapters are kept
 function Cache.clearBookmarks(manga)
 	local mangaKey = getKey(manga)
+	local starred = bookmarks[mangaKey] and bookmarks[mangaKey][STARRED_KEY]
 	bookmarks[mangaKey] = {}
+	bookmarks[mangaKey][STARRED_KEY] = starred
+	Cache.saveBookmarks(manga)
+end
+
+---@param manga table
+---@return table, string
+---Gives bookmarks table for `manga` (loads it from disk if needed) and manga key
+local function ensureBookmarks(manga)
+	local mangaKey = getKey(manga)
+	if not bookmarks[mangaKey] then
+		Cache.loadBookmarks(manga)
+		bookmarks[mangaKey] = bookmarks[mangaKey] or {}
+	end
+	return bookmarks[mangaKey], mangaKey
+end
+
+---@param chapter table
+---@return boolean
+---Gives `true` if `chapter` is marked as read
+function Cache.isRead(chapter)
+	return Cache.getBookmark(chapter) == true
+end
+
+---@param manga table
+---@param chapters table list of chapters to change
+---@param isRead boolean
+---@param allChapters table full chapter list of `manga` in reading order (1 -> N)
+---Marks `chapters` as read or unread and saves bookmarks once
+---
+---Keeps `LatestBookmark` (used by Continue button and unread counters) consistent:
+---marking read moves it forward to the furthest read chapter,
+---unmarking the chapter it points to moves it back to the furthest chapter that still has progress
+function Cache.setChaptersRead(manga, chapters, isRead, allChapters)
+	local marks = ensureBookmarks(manga)
+	local position = {}
+	for i = 1, #allChapters do
+		position[allChapters[i].Link:gsub("%p", "")] = i
+	end
+	local furthest = 0
+	for i = 1, #chapters do
+		local chapterKey = chapters[i].Link:gsub("%p", "")
+		if isRead then
+			marks[chapterKey] = true
+			local p = position[chapterKey] or 0
+			if p > furthest then
+				furthest = p
+			end
+		else
+			marks[chapterKey] = nil
+		end
+	end
+	local latestPosition = marks.LatestBookmark and position[marks.LatestBookmark] or 0
+	if isRead then
+		if furthest > latestPosition then
+			marks.LatestBookmark = allChapters[furthest].Link:gsub("%p", "")
+		end
+	elseif marks.LatestBookmark and marks[marks.LatestBookmark] == nil then
+		marks.LatestBookmark = nil
+		for i = #allChapters, 1, -1 do
+			local chapterKey = allChapters[i].Link:gsub("%p", "")
+			if marks[chapterKey] ~= nil then
+				marks.LatestBookmark = chapterKey
+				break
+			end
+		end
+	end
+	Cache.saveBookmarks(manga)
+end
+
+---@param chapter table
+---@return boolean
+---Gives `true` if `chapter` is starred
+function Cache.isStarred(chapter)
+	local marks = bookmarks[getKey(chapter.Manga)]
+	local starred = marks and marks[STARRED_KEY]
+	return starred and starred[chapter.Link:gsub("%p", "")] or false
+end
+
+---@param manga table
+---@param chapters table
+---@param isStarred boolean
+---Stars or unstars `chapters` and saves bookmarks once
+function Cache.setChaptersStarred(manga, chapters, isStarred)
+	local marks = ensureBookmarks(manga)
+	local starred = marks[STARRED_KEY] or {}
+	for i = 1, #chapters do
+		starred[chapters[i].Link:gsub("%p", "")] = isStarred or nil
+	end
+	marks[STARRED_KEY] = next(starred) and starred or nil
 	Cache.saveBookmarks(manga)
 end
 

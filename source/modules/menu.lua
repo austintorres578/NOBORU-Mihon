@@ -5,6 +5,7 @@ local logoSmall = Image:new(Graphics.loadImage("app0:assets/images/logo-small.pn
 StarIcon = Image:new(Graphics.loadImage("app0:assets/icons/star.png"))
 MiniStarIcon = Image:new(Graphics.loadImage("app0:assets/icons/mini_star.png"))
 local WebIcon = Image:new(Graphics.loadImage("app0:assets/icons/web.png"))
+local ExtensionsIcon = Image:new(Graphics.loadImage("app0:assets/icons/menu.png"))
 HistoryIcon = Image:new(Graphics.loadImage("app0:assets/icons/history.png"))
 ImportIcon = Image:new(Graphics.loadImage("app0:assets/icons/import.png"))
 HotIcon = Image:new(Graphics.loadImage("app0:assets/icons/hot.png"))
@@ -31,10 +32,16 @@ OptionsIcon = Image:new(Graphics.loadImage("app0:assets/icons/options.png"))
 local mode
 local downloadIndicatorValue = 0
 
+---Count of unseen chapters in Updates (recalculated twice a second, not every frame)
+local newUpdatesCount = 0
+local newUpdatesTimer = Timer.new()
+
 local buttonsAlpha = {
 	["LIBRARY"] = 1,
 	["CATALOGS"] = 1,
 	["HISTORY"] = 1,
+	["UPDATES"] = 1,
+	["EXTENSIONS"] = 1,
 	["IMPORT"] = 1,
 	["DOWNLOAD"] = 1,
 	["SETTINGS"] = 1
@@ -43,7 +50,9 @@ local buttonsAlpha = {
 local NEXT_MODES = {
 	["LIBRARY"] = "CATALOGS",
 	["CATALOGS"] = "HISTORY",
-	["HISTORY"] = "IMPORT",
+	["HISTORY"] = "UPDATES",
+	["UPDATES"] = "EXTENSIONS",
+	["EXTENSIONS"] = "IMPORT",
 	["IMPORT"] = "DOWNLOAD",
 	["DOWNLOAD"] = "SETTINGS",
 	["SETTINGS"] = "SETTINGS"
@@ -53,7 +62,9 @@ local PREV_MODES = {
 	["LIBRARY"] = "LIBRARY",
 	["CATALOGS"] = "LIBRARY",
 	["HISTORY"] = "CATALOGS",
-	["IMPORT"] = "HISTORY",
+	["UPDATES"] = "HISTORY",
+	["EXTENSIONS"] = "UPDATES",
+	["IMPORT"] = "EXTENSIONS",
 	["DOWNLOAD"] = "IMPORT",
 	["SETTINGS"] = "DOWNLOAD"
 }
@@ -85,6 +96,10 @@ function Menu.input(oldPad, pad, oldTouch, touch)
 						Menu.setMode("CATALOGS")
 					elseif touch.y < 235 then
 						Menu.setMode("HISTORY")
+					elseif touch.y < 285 then
+						Menu.setMode("UPDATES")
+					elseif touch.y < 335 then
+						Menu.setMode("EXTENSIONS")
 					elseif touch.y > 460 then
 						Menu.setMode("SETTINGS")
 					elseif touch.y > 410 then
@@ -113,6 +128,9 @@ function Menu.update()
 	Catalogs.update()
 	Details.update()
 	CatalogModes.update()
+	LibraryUI.update()
+	ExtensionsUI.update()
+	CatalogFilter.update()
 end
 
 function Menu.draw()
@@ -132,6 +150,20 @@ function Menu.draw()
 	Font.print(FONT16, (1 - buttonsAlpha["CATALOGS"]) * 5 + 52, 157, Language[Settings.Language].APP.CATALOGS, Color.new(255, 255, 255, 128 + 127 * (1 - buttonsAlpha["CATALOGS"])))
 	Graphics.drawImage((1 - buttonsAlpha["HISTORY"]) * 5 + 14, 205, HistoryIcon.e, COLOR_GRADIENT(Color.new(0, 188, 18), Color.new(255, 255, 255, 128), buttonsAlpha["HISTORY"]))
 	Font.print(FONT16, (1 - buttonsAlpha["HISTORY"]) * 5 + 52, 207, Language[Settings.Language].APP.HISTORY, Color.new(255, 255, 255, 128 + 127 * (1 - buttonsAlpha["HISTORY"])))
+	Graphics.drawImage((1 - buttonsAlpha["UPDATES"]) * 5 + 14, 255, RefreshIcon.e, COLOR_GRADIENT(Color.new(255, 150, 0), Color.new(255, 255, 255, 128), buttonsAlpha["UPDATES"]))
+	Font.print(FONT16, (1 - buttonsAlpha["UPDATES"]) * 5 + 52, 257, Language[Settings.Language].APP.UPDATES, Color.new(255, 255, 255, 128 + 127 * (1 - buttonsAlpha["UPDATES"])))
+	if Timer.getTime(newUpdatesTimer) > 500 then
+		newUpdatesCount = Updates.getNewCount()
+		Timer.reset(newUpdatesTimer)
+	end
+	if newUpdatesCount > 0 then
+		local badgeX = (1 - buttonsAlpha["UPDATES"]) * 5 + 52 + Font.getTextWidth(FONT16, Language[Settings.Language].APP.UPDATES) + 6
+		local badgeText = tostring(newUpdatesCount)
+		Graphics.fillRect(badgeX, badgeX + Font.getTextWidth(FONT16, badgeText) + 8, 257, 257 + 20, COLOR_CRIMSON)
+		Font.print(FONT16, badgeX + 4, 257, badgeText, COLOR_WHITE)
+	end
+	Graphics.drawImage((1 - buttonsAlpha["EXTENSIONS"]) * 5 + 14, 305, ExtensionsIcon.e, COLOR_GRADIENT(Color.new(150, 90, 255), Color.new(255, 255, 255, 128), buttonsAlpha["EXTENSIONS"]))
+	Font.print(FONT16, (1 - buttonsAlpha["EXTENSIONS"]) * 5 + 52, 307, Extensions.getText("TITLE"), Color.new(255, 255, 255, 128 + 127 * (1 - buttonsAlpha["EXTENSIONS"])))
 	Graphics.drawImage((1 - buttonsAlpha["IMPORT"]) * 5 + 14, 376, ImportIcon.e, COLOR_GRADIENT(Color.new(255, 74, 58), Color.new(255, 255, 255, 128), buttonsAlpha["IMPORT"]))
 	Font.print(FONT16, (1 - buttonsAlpha["IMPORT"]) * 5 + 52, 378, Language[Settings.Language].APP.IMPORT, Color.new(255, 255, 255, 128 + 127 * (1 - buttonsAlpha["IMPORT"])))
 	if ChapterSaver.is_download_running() then

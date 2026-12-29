@@ -20,9 +20,10 @@ local function getKey(Manga)
 	return (Manga.ParserID .. Manga.Link):gsub("%p", "")
 end
 
+---@param unsorted boolean | nil `true` to keep "Date added" order
 ---@return table
 ---Gets Library manga list
-function Shelf.getMangaList()
+function Shelf.getMangaList(unsorted)
 	local mangaList = {}
 	local uma0_flag = doesDirExist("uma0:data/noboru")
 	for i = 1, #shelf do
@@ -30,6 +31,9 @@ function Shelf.getMangaList()
 		if m.Location ~= "uma0" or uma0_flag then
 			mangaList[#mangaList + 1] = m
 		end
+	end
+	if unsorted then
+		return mangaList
 	end
 	if Settings.LibrarySorting == "A-Z" then
 		table.sort(
@@ -47,6 +51,27 @@ function Shelf.getMangaList()
 		)
 	end
 	return mangaList
+end
+
+---uma0 check for `Shelf.getCount` (it is called every frame, so the check is done at most once a second)
+local uma0_cached_flag = nil
+local uma0_timer = Timer.new()
+
+---@return integer
+---Gives count of manga in library (same manga as in `Shelf.getMangaList`, without sorting)
+function Shelf.getCount()
+	if uma0_cached_flag == nil or Timer.getTime(uma0_timer) > 1000 then
+		uma0_cached_flag = doesDirExist("uma0:data/noboru")
+		Timer.reset(uma0_timer)
+	end
+	local uma0_flag = uma0_cached_flag
+	local count = 0
+	for i = 1, #shelf do
+		if shelf[i].Location ~= "uma0" or uma0_flag then
+			count = count + 1
+		end
+	end
+	return count
 end
 
 ---@param manga table
@@ -86,6 +111,8 @@ function Shelf.removeManga(manga)
 			shelf[k] = shelf[k] - 1
 		end
 		Shelf.save()
+		Categories.removeManga(manga)
+		LibraryView.removeManga(manga)
 	end
 end
 
@@ -127,4 +154,6 @@ end
 function Shelf.clear()
 	shelf = {}
 	Shelf.save()
+	Categories.clearManga()
+	LibraryView.clearStats()
 end

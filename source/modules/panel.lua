@@ -72,7 +72,8 @@ function Panel.draw()
 				else
 					Graphics.drawImage(x, 526 + y, ButtonsIcons[v].e)
 				end
-				x = x + 20
+				-- Start and Select icons are wider than other buttons
+				x = x + math.max(16, ButtonsIcons[v].Width or 16) + 4
 			else
 				if v == "L\\R" then
 					Graphics.drawImage(x, 526 + y, ButtonsIcons.L.e)

@@ -82,7 +82,87 @@ end
 
 local mode = ""
 
-function Extra.setChapters(manga, chapters, page)
+---Optional menu description given by caller (Details screen):
+---`{Items = {keys}, GetLabel = function(key) -> string | nil, OnAction = function(key) -> nil | "stay" | "close"}`
+local extraContext = nil
+
+---@param key string
+---@return string
+---Gives text that is shown for menu option `key`
+local function getOptionText(key)
+	local text = extraContext and extraContext.GetLabel and extraContext.GetLabel(key)
+	if text then
+		return text
+	end
+	text = Language[Settings.Language].SETTINGS[key] or Language[Settings.Language].EXTRA[key] or key
+	if key == "ReaderOrientation" then
+		text = text .. ": " .. (Language[Settings.Language].READER[customSettings.Orientation] or customSettings.Orientation)
+	elseif key == "ReaderDirection" then
+		text = text .. ": " .. (Language[Settings.Language].READER[customSettings.ReaderDirection] or customSettings.ReaderDirection)
+	elseif key == "ZoomReader" then
+		text = text .. ": " .. (Language[Settings.Language].READER[customSettings.ZoomReader] or customSettings.ZoomReader)
+	end
+	return text
+end
+
+---Starts closing animation of menu
+local function closeMenu()
+	status = "WAIT"
+	Timer.reset(fadeAnimationTimer)
+	oldFade = fade
+end
+
+---Recomputes menu position and width for current options (their labels can change)
+local function layoutMenu()
+	extraMenuYDrawStart = math.max(0, 272 - #selectedExtraMenu * 80 / 2)
+	maxExtraMenuWidth = DEFAULT_MAX_EXTRA_MENU_WIDTH
+	for i = 1, #selectedExtraMenu do
+		local extraOptionTextWidth = Font.getTextWidth(BONT16, getOptionText(selectedExtraMenu[i])) + 40
+		if extraOptionTextWidth > maxExtraMenuWidth then
+			maxExtraMenuWidth = extraOptionTextWidth
+		end
+	end
+	maxExtraMenuWidth = math.min(maxExtraMenuWidth, 930)
+end
+
+---@param context table `{Items = {keys}, GetLabel = function(key) -> string, OnAction = function(key) -> nil | "stay" | "close", Selected = integer | nil}`
+---Opens menu that is not bound to manga, or replaces options of menu that is already opened (submenus)
+---
+---`Selected` is option that will be highlighted if opened menu is controlled by buttons
+function Extra.openMenu(context)
+	local is_opened = status == "START"
+	local was_selected = extraSelector:getSelected() > 0
+	mode = "context"
+	extraContext = context
+	selectedExtraMenu = context.Items
+	if not is_opened then
+		status = "START"
+		oldFade = 1
+		was_bookmarks_updated = false
+		Timer.reset(fadeAnimationTimer)
+		was_selected = false
+	end
+	slider.Y = -50
+	slider.V = 0
+	extraSelector:resetSelected()
+	if was_selected and #selectedExtraMenu > 0 then
+		extraSelector:setSelected(math.max(1, math.min(context.Selected or 1, #selectedExtraMenu)))
+	end
+	layoutMenu()
+end
+
+---Closes menu if it is opened
+function Extra.close()
+	if status == "START" then
+		closeMenu()
+	end
+end
+
+---@param manga table
+---@param chapters table
+---@param page table | nil reader page (menu opened from Reader)
+---@param context table | nil custom menu description (see `extraContext`)
+function Extra.setChapters(manga, chapters, page, context)
 	if manga then
 		mode = "setChapters"
 		selectedManga = manga
@@ -90,9 +170,12 @@ function Extra.setChapters(manga, chapters, page)
 		status = "START"
 		oldFade = 1
 		was_bookmarks_updated = false
+		extraContext = context
 
 		slider.Y = -50
-		if page then
+		if context and context.Items then
+			selectedExtraMenu = context.Items
+		elseif page then
 			if manga.ParserID == "IMPORTED" then
 				selectedExtraMenu = EXTRA_MENU_READER_IMPORTED
 			else
@@ -111,14 +194,7 @@ function Extra.setChapters(manga, chapters, page)
 		end
 		extraSelector:resetSelected()
 		Timer.reset(fadeAnimationTimer)
-		extraMenuYDrawStart = 272 - #selectedExtraMenu * 80 / 2
-		maxExtraMenuWidth = DEFAULT_MAX_EXTRA_MENU_WIDTH
-		for i = 1, #selectedExtraMenu do
-			local extraOptionTextWidth = Font.getTextWidth(BONT16, Language[Settings.Language].EXTRA[selectedExtraMenu[i]] or selectedExtraMenu[i]) + 40
-			if extraOptionTextWidth > maxExtraMenuWidth then
-				maxExtraMenuWidth = extraOptionTextWidth
-			end
-		end
+		layoutMenu()
 	end
 end
 
@@ -149,6 +225,7 @@ end
 
 function Extra.setLanguage()
 	mode = "setLanguage"
+	extraContext = nil
 	selectedExtraMenu = {}
 	langToCode = {}
 	status = "START"
@@ -168,7 +245,29 @@ local rename = System.rename
 local last_unique = nil
 
 local function pressOption(id)
-	if mode == "setChapters" then
+	if mode == "context" then
+		local key = selectedExtraMenu[id]
+		if key and extraContext and extraContext.OnAction then
+			local result = extraContext.OnAction(key)
+			if result == "close" then
+				closeMenu()
+			elseif status == "START" then
+				layoutMenu()
+			end
+		end
+	elseif mode == "setChapters" then
+		if extraContext and extraContext.OnAction and selectedExtraMenu[id] then
+			local result = extraContext.OnAction(selectedExtraMenu[id])
+			if result then
+				was_bookmarks_updated = true
+				if result == "close" then
+					closeMenu()
+				elseif status == "START" then
+					layoutMenu()
+				end
+				return
+			end
+		end
 		if selectedExtraMenu[id] == "DownloadAll" then
 			Cache.addManga(selectedManga)
 			Cache.makeHistory(selectedManga)
@@ -508,14 +607,7 @@ function Extra.draw()
 		Graphics.fillRect(0, 960, 0, 544, Color.new(0, 0, 0, 150 * M))
 		Graphics.fillRect(480 - maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2, extraMenuYDrawStart + shift, extraMenuYDrawStart + 80 * optionsListCount + shift - 1, whiteColor)
 		for i = start, math.min(optionsListCount, start + 8) do
-			local optionText = Language[Settings.Language].SETTINGS[selectedExtraMenu[i]] or Language[Settings.Language].EXTRA[selectedExtraMenu[i]] or selectedExtraMenu[i]
-			if selectedExtraMenu[i] == "ReaderOrientation" then
-				optionText = optionText .. ": " .. (Language[Settings.Language].READER[customSettings.Orientation] or customSettings.Orientation)
-			elseif selectedExtraMenu[i] == "ReaderDirection" then
-				optionText = optionText .. ": " .. Language[Settings.Language].READER[customSettings.ReaderDirection]
-			elseif selectedExtraMenu[i] == "ZoomReader" then
-				optionText = optionText .. ": " .. Language[Settings.Language].READER[customSettings.ZoomReader]
-			end
+			local optionText = getOptionText(selectedExtraMenu[i])
 			Font.print(BONT16, 480 - Font.getTextWidth(BONT16, optionText) / 2, y + 28 - 79, optionText, blackColor)
 			if i == slider.ItemID then
 				Graphics.fillRect(480 - maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2, y - 79, y, Color.new(0, 0, 0, 24 * M))

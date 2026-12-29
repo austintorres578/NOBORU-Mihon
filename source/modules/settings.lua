@@ -31,7 +31,10 @@ Settings = {
 	FavouriteParsers = {},
 	AnimatedGif = false,
 	SaveDataPath = "ux0",
-	LoadSummary = true
+	LoadSummary = true,
+	UpdateSkipUnread = false,
+	UpdateSkipNotStarted = false,
+	CatalogsFavouritesOnly = false
 }
 
 NSFWLock = System.doesFileExist("ux0:data/noboru/.lock")
@@ -157,7 +160,10 @@ local settingsListTree = {
 	"About",
 	Library = {
 		"LibrarySorting",
-		"RefreshLibAtStart"
+		"RefreshLibAtStart",
+		"UpdateSkipUnread",
+		"UpdateSkipNotStarted",
+		"ClearUpdates"
 	},
 	Catalogs = {
 		"ShowNSFW",
@@ -283,7 +289,7 @@ function settings.load()
 				setSetting(new, "DoubleTapReader", { true, false })
 				setSetting(new, "Theme", Themes)
 				setSetting(new, "ParserLanguage", GetParserLanguages())
-				setSetting(new, "LibrarySorting", { "Date added", "A-Z", "Z-A" })
+				setSetting(new, "LibrarySorting", LibraryView.SORTINGS)
 				setSetting(new, "ChapterSorting", { "1->N", "N->1" })
 				setSetting(new, "RefreshLibAtStart", { true, false })
 				setSetting(new, "ChangingPageButtons", { "DPAD", "LR" })
@@ -304,6 +310,9 @@ function settings.load()
 				setSetting(new, "PressEdgesToChangePage", { true, false })
 				setSetting(new, "AnimatedGif", { true, false })
 				setSetting(new, "LoadSummary", { true, false })
+				setSetting(new, "UpdateSkipUnread", { true, false })
+				setSetting(new, "UpdateSkipNotStarted", { true, false })
+				setSetting(new, "CatalogsFavouritesOnly", { true, false })
 			end
 		end
 		closeFile(fh)
@@ -648,7 +657,7 @@ SettingsFunctions = {
 		ChangeNSFW()
 	end,
 	LibrarySorting = function()
-		settings.LibrarySorting = table.next(settings.LibrarySorting, { "Date added", "A-Z", "Z-A" })
+		settings.LibrarySorting = table.next(settings.LibrarySorting, LibraryView.SORTINGS)
 	end,
 	ChapterSorting = function()
 		settings.ChapterSorting = table.next(settings.ChapterSorting, { "1->N", "N->1" })
@@ -768,5 +777,15 @@ SettingsFunctions = {
 	end,
 	LoadSummary = function()
 		settings.LoadSummary = not settings.LoadSummary
+	end,
+	UpdateSkipUnread = function()
+		settings.UpdateSkipUnread = not settings.UpdateSkipUnread
+	end,
+	UpdateSkipNotStarted = function()
+		settings.UpdateSkipNotStarted = not settings.UpdateSkipNotStarted
+	end,
+	ClearUpdates = function()
+		Updates.clear()
+		Notifications.push(Language[settings.Language].NOTIFICATIONS.UPDATES_CLEARED)
 	end
 }

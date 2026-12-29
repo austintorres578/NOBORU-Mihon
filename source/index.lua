@@ -1,6 +1,24 @@
 package.path = "app0:?.lua;app0:libs/?.lua;app0:modules/?.lua"
 
-local logger = require("logger").new("index")
+local Logger = require("logger")
+local logger = Logger.new("index")
+
+if not System.doesDirExist("ux0:data/noboru") then
+	System.createDirectory("ux0:data/noboru")
+end
+
+-- Warnings, errors and crashes are saved to this file (main.lua removes most of System later, so functions are given now)
+Logger.start_file(
+	"ux0:data/noboru/noboru.log",
+	{
+		openFile = System.openFile,
+		readFile = System.readFile,
+		writeFile = System.writeFile,
+		closeFile = System.closeFile,
+		sizeFile = System.sizeFile,
+		doesFileExist = System.doesFileExist
+	}
+)
 
 local doesDirExist = System.doesDirExist
 local listDirectory = System.listDirectory
@@ -53,6 +71,7 @@ System.checkApp = nil
 
 local suc, err = xpcall(dofile, debug.traceback, "app0:main.lua")
 if not suc then
+	pcall(Logger.crash, err)
 	if DRAW_PHASE then
 		oldTerm()
 	end

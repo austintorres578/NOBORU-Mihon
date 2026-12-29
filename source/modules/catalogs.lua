@@ -26,6 +26,41 @@ local page = 1
 local currentMangaList = {}
 local parsersList = {}
 
+---Height of bar with category tabs, search and filters info above library grid
+local LIBRARY_HEADER_HEIGHT = 40
+
+---Signature of library view `currentMangaList` was built for (see `LibraryView.getSignature`)
+local librarySignature = nil
+
+---Category tabs `{{ID, Name, Count}...}` from last library build
+local libraryTabs = {}
+
+---Horizontal scroll of category tabs and tab rectangles from last draw `{{X1, X2, ID}...}`
+local libraryTabsOffset = 0
+local libraryTabRects = {}
+
+---Library statistics progress `{Ready, Total}`
+local libraryStatsReady, libraryStatsTotal = 0, 0
+
+---Was bar above library grid shown in previous frame (grid is moved when it appears or disappears)
+local was_library_header_shown = false
+
+---Covers of manga that left library list while their Details were opened `{manga...}` (freed after Details are closed)
+local detailsKeptCovers = {}
+
+---@return boolean
+---Checks if bar above library grid is shown
+local function isLibraryHeaderShown()
+	-- Progress of statistics counting isn't a reason to show bar (bar would vanish when counting is done and grid would jump)
+	return status == "LIBRARY" and (#libraryTabs > 0 or LibraryView.isAnyFilterOn() or LibraryView.getSearch() ~= "")
+end
+
+---@return number
+---Gives smallest scroll position of manga grid (negative when grid is moved down by library header)
+local function getGridTop()
+	return isLibraryHeaderShown() and -LIBRARY_HEADER_HEIGHT or 0
+end
+
 local chaptersFolderSize
 local cacheFolderSize
 local sure_clear_library
@@ -91,6 +126,110 @@ local importSelector =
 		return max(1, floor((slider.Y - 10) / 75))
 	end
 )
+
+local updatesSelector =
+	Selector:new(
+	-1,
+	1,
+	-3,
+	3,
+	function()
+		return max(1, floor((slider.Y - 10) / 75))
+	end
+)
+
+---Filters of "CATALOGS" tab the list was built with (selection is reset when they change)
+local catalogFilterSignature = nil
+
+---List of extensions is downloaded once when "EXTENSIONS" tab is opened first time
+local was_extensions_refreshed = false
+
+local extensionsSelector =
+	Selector:new(
+	-1,
+	1,
+	-3,
+	3,
+	function()
+		return max(1, floor((slider.Y - 10) / 75))
+	end
+)
+
+---List of entries shown in "UPDATES" tab and version of Updates list it was built from
+local updatesList = {}
+local updatesListVersion = -1
+
+---Opens Details for manga from Updates tab (defined after cover loading functions)
+local openUpdateManga
+
+local was_details_opened = false
+
+---Rebuilds `updatesList` if updates were changed or Details was just closed (library could be changed there)
+local function updateUpdatesList()
+	local is_details_opened = Details.getStatus() ~= "END"
+	local was_details_closed = was_details_opened and not is_details_opened
+	was_details_opened = is_details_opened
+	if updatesListVersion ~= Updates.getVersion() or was_details_closed then
+		updatesList = Updates.getList()
+		updatesListVersion = Updates.getVersion()
+		for i = 1, #updatesList do
+			local manga = updatesList[i].Manga
+			if Cache.isCached(manga) and not Cache.BookmarksLoaded(manga) then
+				Cache.loadBookmarks(manga)
+			end
+		end
+	end
+end
+
+---@param entry table
+---Opens chapter from updates `entry` in Reader (or opens manga details if chapter isn't in cache)
+local function readUpdate(entry)
+	if not entry then
+		return
+	end
+	local manga = entry.Manga
+	if not Cache.isCached(manga) then
+		openUpdateManga(manga)
+		return
+	end
+	local chapters = Cache.loadChapters(manga, true)
+	local index
+	for i = 1, #chapters do
+		if chapters[i].Link == entry.Chapter.Link then
+			index = i
+			break
+		end
+	end
+	if not index then
+		openUpdateManga(manga)
+		return
+	end
+	if not Cache.BookmarksLoaded(manga) then
+		Cache.loadBookmarks(manga)
+	end
+	Cache.makeHistory(manga)
+	Reader.load(chapters, index)
+	AppMode = READER
+end
+
+---@param entry table
+---Downloads chapter from updates `entry`, cancels download if it is running or deletes it if it is downloaded
+local function toggleUpdateDownload(entry)
+	if not entry then
+		return
+	end
+	local chapter = Updates.getChapter(entry)
+	if ChapterSaver.check(chapter) then
+		ChapterSaver.delete(chapter)
+	elseif ChapterSaver.is_downloading(chapter) then
+		ChapterSaver.stop(chapter)
+	elseif Threads.netActionUnSafe(Network.isWifiEnabled) then
+		Cache.addManga(chapter.Manga)
+		ChapterSaver.downloadChapter(chapter)
+	else
+		Notifications.pushUnique(Language[Settings.Language].SETTINGS.NoConnection)
+	end
+end
 
 local function freeMangaImage(manga)
 	if manga and manga.ImageDownload then
@@ -261,6 +400,91 @@ local function loadMangaImage(manga)
 	end
 end
 
+---Manga from Updates tab whose cover is loaded (only one at a time)
+local updatesCoverManga = nil
+
+---@param manga table
+openUpdateManga = function(manga)
+	if updatesCoverManga and updatesCoverManga ~= manga then
+		freeMangaImage(updatesCoverManga)
+	end
+	if not manga.ImageDownload then
+		loadMangaImage(manga)
+		manga.ImageDownload = true
+	end
+	updatesCoverManga = manga
+	Details.setManga(manga)
+end
+
+---Frees cover loaded for manga from Updates tab
+local function freeUpdatesCover()
+	if updatesCoverManga then
+		freeMangaImage(updatesCoverManga)
+		updatesCoverManga = nil
+	end
+end
+
+---Rebuilds library list if category, filters, search, sorting or library itself were changed
+---
+---Loaded covers are kept for manga that stay in list
+local function updateLibraryList()
+	local detailsManga = Details.getStatus() ~= "END" and Details.getManga()
+	if #detailsKeptCovers > 0 then
+		local kept = {}
+		for _, manga in ipairs(detailsKeptCovers) do
+			if manga == detailsManga then
+				kept[#kept + 1] = manga
+			else
+				freeMangaImage(manga)
+			end
+		end
+		detailsKeptCovers = kept
+	end
+	libraryStatsReady, libraryStatsTotal = LibraryView.computeMissing()
+	local signature = LibraryView.getSignature()
+	if signature ~= librarySignature then
+		librarySignature = signature
+		local newList, tabs = LibraryView.build()
+		local newIndex = {}
+		for i = 1, #newList do
+			newIndex[newList[i]] = i
+		end
+		local newImages = {}
+		for _, i in ipairs(downloadedImages) do
+			local manga = currentMangaList[i]
+			if manga and newIndex[manga] then
+				newImages[#newImages + 1] = newIndex[manga]
+			elseif manga == detailsManga and manga then
+				detailsKeptCovers[#detailsKeptCovers + 1] = manga
+			elseif manga then
+				freeMangaImage(manga)
+			end
+		end
+		-- Cover kept for Details is tracked by list again if manga came back to it
+		local kept = {}
+		for _, manga in ipairs(detailsKeptCovers) do
+			if newIndex[manga] then
+				newImages[#newImages + 1] = newIndex[manga]
+			else
+				kept[#kept + 1] = manga
+			end
+		end
+		detailsKeptCovers = kept
+		downloadedImages = newImages
+		currentMangaList = newList
+		libraryTabs = tabs
+	end
+	-- Keep first row visible when bar above grid appears or disappears while grid is at the top
+	local is_header_shown = isLibraryHeaderShown()
+	if is_header_shown ~= was_library_header_shown then
+		was_library_header_shown = is_header_shown
+		if slider.Y <= LIBRARY_HEADER_HEIGHT then
+			slider.Y = getGridTop()
+			slider.V = 0
+		end
+	end
+end
+
 local function UpdateMangas()
 	if slider.V == 0 and Timer.getTime(touchTimer) > 200 then
 		local start = max(1, floor(slider.Y / (MANGA_HEIGHT + 6)) * 4 + 1)
@@ -306,7 +530,7 @@ local function selectManga(index)
 end
 
 local function selectParser(index)
-	local newParser = GetParserList()[index]
+	local newParser = parsersList[index]
 	if newParser then
 		currentParser = newParser
 		Catalogs.setStatus("MANGA")
@@ -387,6 +611,16 @@ downloadSelector:xaction(
 )
 settingSelector:xaction(selectSetting)
 importSelector:xaction(selectImport)
+updatesSelector:xaction(
+	function(item)
+		readUpdate(updatesList[item])
+	end
+)
+extensionsSelector:xaction(
+	function(item)
+		ExtensionsUI.select(ExtensionsUI.getList()[item])
+	end
+)
 function Catalogs.input(oldpad, pad, oldtouch, touch)
 	if status == "MANGA" then
 		if Controls.check(pad, SCE_CTRL_CIRCLE) and not Controls.check(oldpad, SCE_CTRL_CIRCLE) then
@@ -400,13 +634,23 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 		end
 	elseif status == "CATALOGS" then
 		if Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldpad, SCE_CTRL_TRIANGLE) then
-			ParserManager.updateParserList(parsersList)
+			-- Only installed catalogs are updated, new catalogs are installed in "EXTENSIONS" tab
+			if Extensions.hasInstalled() then
+				Extensions.updateAll()
+			else
+				Menu.setMode("EXTENSIONS")
+				return
+			end
 		end
 		if Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldpad, SCE_CTRL_SQUARE) then
 			local item = parsersList[parserSelector:getSelected()]
 			if item then
 				Settings.toggleFavouriteParser(item)
 			end
+		end
+		if Controls.check(pad, SCE_CTRL_START) and not Controls.check(oldpad, SCE_CTRL_START) and not Controls.check(pad, SCE_CTRL_LEFT) then
+			-- START + LEFT is debug menu combination
+			CatalogFilter.openMenu()
 		end
 		if Controls.check(pad, SCE_CTRL_SELECT) and not Controls.check(oldpad, SCE_CTRL_SELECT) and Debug.getStatus() == 2 then
 			local item = parsersList[parserSelector:getSelected()]
@@ -448,6 +692,43 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 	elseif status == "LIBRARY" then
 		if Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldpad, SCE_CTRL_TRIANGLE) then
 			ParserManager.updateCounters()
+		elseif Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldpad, SCE_CTRL_SQUARE) then
+			if #libraryTabs > 0 then
+				local was_selected = mangaSelector:getSelected() > 0
+				LibraryView.switchCategory(libraryTabs, 1)
+				mangaSelector:resetSelected()
+				if was_selected then
+					mangaSelector:setSelected(1)
+				end
+				slider.Y = -LIBRARY_HEADER_HEIGHT
+				slider.V = 0
+			end
+		elseif Controls.check(pad, SCE_CTRL_START) and not Controls.check(oldpad, SCE_CTRL_START) and not Controls.check(pad, SCE_CTRL_LEFT) then
+			-- START + LEFT is debug menu combination
+			LibraryUI.openLibraryMenu()
+		end
+	elseif status == "UPDATES" then
+		if Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldpad, SCE_CTRL_TRIANGLE) then
+			ParserManager.updateCounters()
+		elseif Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldpad, SCE_CTRL_SQUARE) then
+			toggleUpdateDownload(updatesList[updatesSelector:getSelected()])
+		elseif Controls.check(pad, SCE_CTRL_START) and not Controls.check(oldpad, SCE_CTRL_START) then
+			local entry = updatesList[updatesSelector:getSelected()]
+			if entry then
+				openUpdateManga(entry.Manga)
+			end
+		end
+	elseif status == "EXTENSIONS" then
+		if Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldpad, SCE_CTRL_TRIANGLE) then
+			Extensions.refresh()
+		elseif Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldpad, SCE_CTRL_SQUARE) then
+			ExtensionsUI.nextLanguage()
+			extensionsSelector:resetSelected()
+			slider.Y = -10
+			slider.V = 0
+		elseif Controls.check(pad, SCE_CTRL_START) and not Controls.check(oldpad, SCE_CTRL_START) and not Controls.check(pad, SCE_CTRL_LEFT) then
+			-- START + LEFT is debug menu combination
+			ExtensionsUI.openOptions()
 		end
 	end
 	if slider.V ~= 0 or Controls.check(pad, SCE_CTRL_UP) or Controls.check(pad, SCE_CTRL_DOWN) or Controls.check(pad, SCE_CTRL_LEFT) or Controls.check(pad, SCE_CTRL_RIGHT) or Controls.check(pad, SCE_CTRL_RTRIGGER) or Controls.check(pad, SCE_CTRL_LTRIGGER) or touch.x then
@@ -463,14 +744,29 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 		settingSelector:input(#Settings.list(), oldpad, pad, touch.x)
 	elseif status == "IMPORT" then
 		importSelector:input(#Import.listDir(), oldpad, pad, touch.x)
+	elseif status == "UPDATES" then
+		updatesSelector:input(#updatesList, oldpad, pad, touch.x)
+	elseif status == "EXTENSIONS" then
+		extensionsSelector:input(#ExtensionsUI.getList(), oldpad, pad, touch.x)
 	end
-	if TOUCH_MODES.MODE == TOUCH_MODES.NONE and touch.x and touch.x > 240 then
+	-- Tabs of library header start at the left edge of grid area, so touches there are accepted too
+	local is_header_touch = touch.x and touch.x > 205 and status == "LIBRARY" and touch.y < LIBRARY_HEADER_HEIGHT and isLibraryHeaderShown()
+	if TOUCH_MODES.MODE == TOUCH_MODES.NONE and touch.x and (touch.x > 240 or is_header_touch) then
 		TOUCH_MODES.MODE = TOUCH_MODES.READ
 		TouchSliderStart(slider, touch)
 	elseif TOUCH_MODES.MODE ~= TOUCH_MODES.NONE and not touch.x then
 		if oldtouch.x then
 			if TOUCH_MODES.MODE == TOUCH_MODES.READ then
-				if status == "MANGA" or status == "LIBRARY" or status == "HISTORY" then
+				if status == "LIBRARY" and isLibraryHeaderShown() and oldtouch.y < LIBRARY_HEADER_HEIGHT then
+					for _, rect in ipairs(libraryTabRects) do
+						if oldtouch.x >= rect.X1 and oldtouch.x < rect.X2 then
+							LibraryView.setCategory(rect.ID)
+							slider.Y = -LIBRARY_HEADER_HEIGHT
+							slider.V = 0
+							break
+						end
+					end
+				elseif status == "MANGA" or status == "LIBRARY" or status == "HISTORY" then
 					local start = max(1, floor((slider.Y - 20) / (MANGA_HEIGHT + 6)) * 4 + 1)
 					for i = start, min(#currentMangaList, start + 11) do
 						local lx = ((i - 1) % 4 - 2) * (MANGA_WIDTH + 6) + 610
@@ -489,6 +785,14 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 						if list[id] then
 							ChapterSaver.stopByListItem(list[id])
 						end
+					elseif status == "UPDATES" then
+						if oldtouch.x < 866 then
+							readUpdate(updatesList[id])
+						else
+							toggleUpdateDownload(updatesList[id])
+						end
+					elseif status == "EXTENSIONS" then
+						ExtensionsUI.select(ExtensionsUI.getList()[id])
 					elseif status == "SETTINGS" then
 						local list = Settings.list()
 						if list[id] then
@@ -522,9 +826,13 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 			TOUCH_MODES.MODE = TOUCH_MODES.SLIDE
 		elseif oldtouch.x and oldtouch.x > 205 and oldtouch.x < 945 then
 			local id = floor((slider.Y - 10 + oldtouch.y) / 75) + 1
-			if status == "CATALOGS" and GetParserList()[id] then
+			if status == "CATALOGS" and parsersList[id] then
 				newItemID = id
 			elseif status == "DOWNLOAD" and ChapterSaver.getDownloadingList()[id] then
+				newItemID = id
+			elseif status == "UPDATES" and updatesList[id] then
+				newItemID = id
+			elseif status == "EXTENSIONS" and ExtensionsUI.getList()[id] then
 				newItemID = id
 			elseif status == "SETTINGS" and Settings.list()[id] then
 				newItemID = id
@@ -582,22 +890,53 @@ function GenPanels()
 		"L\\R",
 		"DPad",
 		"Triangle",
+		"Square",
+		"Start",
 		"Cross",
 		["L\\R"] = Language[Settings.Language].PANEL.CHANGE_SECTION,
 		DPad = Language[Settings.Language].PANEL.CHOOSE,
 		Cross = Language[Settings.Language].PANEL.SELECT,
-		Triangle = Language[Settings.Language].PANEL.UPDATE
+		Triangle = Language[Settings.Language].PANEL.UPDATE,
+		Start = Language[Settings.Language].PANEL.OPTIONS
 	}
 	Panels["CATALOGS"] = {
 		"L\\R",
 		"DPad",
 		"Square",
 		"Cross",
+		"Start",
 		"Triangle",
 		["L\\R"] = Language[Settings.Language].PANEL.CHANGE_SECTION,
 		Triangle = Language[Settings.Language].PANEL.UPDATE,
 		DPad = Language[Settings.Language].PANEL.CHOOSE,
 		Cross = Language[Settings.Language].PANEL.SELECT
+	}
+	Panels["UPDATES"] = {
+		"L\\R",
+		"DPad",
+		"Cross",
+		"Square",
+		"Start",
+		"Triangle",
+		["L\\R"] = Language[Settings.Language].PANEL.CHANGE_SECTION,
+		DPad = Language[Settings.Language].PANEL.CHOOSE,
+		Cross = Language[Settings.Language].PANEL.READ,
+		Square = Language[Settings.Language].PANEL.DOWNLOAD,
+		Start = Language[Settings.Language].PANEL.OPEN_MANGA,
+		Triangle = Language[Settings.Language].PANEL.UPDATE
+	}
+	Panels["EXTENSIONS"] = {
+		"L\\R",
+		"DPad",
+		"Cross",
+		"Square",
+		"Start",
+		"Triangle",
+		["L\\R"] = Language[Settings.Language].PANEL.CHANGE_SECTION,
+		DPad = Language[Settings.Language].PANEL.CHOOSE,
+		Cross = Language[Settings.Language].PANEL.SELECT,
+		Start = Language[Settings.Language].PANEL.OPTIONS,
+		Triangle = Extensions.getText("REFRESH")
 	}
 	Panels["DOWNLOAD"] = {
 		"L\\R",
@@ -628,6 +967,10 @@ function Catalogs.update()
 		slider.V = slider.V / 1.12
 	end
 	if status == "MANGA" or status == "LIBRARY" or status == "HISTORY" then
+		if status == "LIBRARY" then
+			updateLibraryList()
+			Panels["LIBRARY"].Square = #libraryTabs > 0 and Language[Settings.Language].PANEL.NEXT_CATEGORY or nil
+		end
 		UpdateMangas()
 		if ParserManager.check(currentMangaList) then
 			manga_load_status = 1
@@ -645,11 +988,12 @@ function Catalogs.update()
 				end
 			end
 		end
-		if slider.Y < 0 then
-			slider.Y = 0
+		local gridTop = getGridTop()
+		if slider.Y < gridTop then
+			slider.Y = gridTop
 			slider.V = 0
 		elseif slider.Y > ceil(#currentMangaList / 4) * (MANGA_HEIGHT + 6) - 512 - 6 then
-			slider.Y = max(0, ceil(#currentMangaList / 4) * (MANGA_HEIGHT + 6) - 512 - 6)
+			slider.Y = max(gridTop, ceil(#currentMangaList / 4) * (MANGA_HEIGHT + 6) - 512 - 6)
 			slider.V = 0
 			if status == "MANGA" then
 				if not currentMangaList.NoPages and currentParser then
@@ -660,18 +1004,28 @@ function Catalogs.update()
 				end
 			end
 		end
-		if status == "LIBRARY" and #currentMangaList ~= #Shelf.getMangaList() then
-			currentMangaList = Shelf.getMangaList()
-		elseif status == "HISTORY" then
+		if status == "HISTORY" then
 			currentMangaList = Cache.getHistory()
 		end
 	else
 		local list = {}
 		local item = 0
 		if status == "CATALOGS" then
-			parsersList = GetParserList()
+			parsersList = CatalogFilter.apply(GetParserList())
+			local filterSignature = CatalogFilter.getSignature()
+			if filterSignature ~= catalogFilterSignature then
+				-- filters were changed, list is different now
+				if catalogFilterSignature ~= nil then
+					parserSelector:resetSelected()
+					slider.Y = -10
+					slider.V = 0
+				end
+				catalogFilterSignature = filterSignature
+			end
 			list = parsersList
 			item = parserSelector:getSelected()
+			local activeFilters = CatalogFilter.getActiveCount()
+			Panels["CATALOGS"].Start = activeFilters > 0 and string.format(CatalogFilter.getText("FILTERS_ON"), activeFilters) or CatalogFilter.getText("FILTERS")
 			Panels["CATALOGS"].Square = parsersList[item] and (Settings.FavouriteParsers[parsersList[item].ID] and Language[Settings.Language].PANEL.UNFOLLOW or Language[Settings.Language].PANEL.FOLLOW)
 		elseif status == "DOWNLOAD" then
 			list = ChapterSaver.getDownloadingList()
@@ -700,6 +1054,61 @@ function Catalogs.update()
 			item = importSelector:getSelected()
 			Panels["IMPORT"].Square = list[item] and Import.canImport(list[item]) and Language[Settings.Language].PANEL.IMPORT
 			Panels["IMPORT"].Circle = Import.canBack() and Language[Settings.Language].PANEL.BACK
+		elseif status == "UPDATES" then
+			updateUpdatesList()
+			list = updatesList
+			item = updatesSelector:getSelected()
+			local entry = updatesList[item]
+			local chapter = entry and Updates.getChapter(entry)
+			if chapter and ChapterSaver.check(chapter) then
+				Panels["UPDATES"].Square = Language[Settings.Language].PANEL.DELETE
+			elseif chapter and ChapterSaver.is_downloading(chapter) then
+				Panels["UPDATES"].Square = Language[Settings.Language].PANEL.CANCEL
+			else
+				Panels["UPDATES"].Square = entry and Language[Settings.Language].PANEL.DOWNLOAD
+			end
+			Panels["UPDATES"].Start = entry and Language[Settings.Language].PANEL.OPEN_MANGA
+			Panels["UPDATES"].Cross = entry and Language[Settings.Language].PANEL.READ
+			local progress = ParserManager.check("UpdateCounters") and Updates.getRefreshProgress()
+			if progress then
+				Panels["UPDATES"].Triangle = string.format(Language[Settings.Language].MESSAGE.REFRESHING_LIBRARY, progress.Current, progress.Total)
+			else
+				Panels["UPDATES"].Triangle = Language[Settings.Language].PANEL.UPDATE
+			end
+		elseif status == "EXTENSIONS" then
+			if not was_extensions_refreshed then
+				was_extensions_refreshed = true
+				Extensions.refreshIfNeeded()
+			end
+			list = ExtensionsUI.getList()
+			item = extensionsSelector:getSelected()
+			local fixedItem = ExtensionsUI.fixSelection(item)
+			if fixedItem ~= item then
+				-- list was sorted again (catalog was installed), keep selection on same catalog
+				if fixedItem > 0 then
+					extensionsSelector:setSelected(fixedItem)
+				else
+					extensionsSelector:resetSelected()
+				end
+				item = fixedItem
+			end
+			local entry = list[item]
+			if entry and entry.State then
+				Panels["EXTENSIONS"].Cross = nil
+			elseif entry and entry.Installed then
+				Panels["EXTENSIONS"].Cross = Language[Settings.Language].PANEL.OPTIONS
+			else
+				Panels["EXTENSIONS"].Cross = entry and Extensions.getText("INSTALL")
+			end
+			Panels["EXTENSIONS"].Square = ExtensionsUI.getLanguageLabel()
+			local scan = Extensions.getScanProgress()
+		if Extensions.isLoading() then
+			Panels["EXTENSIONS"].Triangle = Extensions.getText("LOADING_SHORT")
+		elseif scan then
+			Panels["EXTENSIONS"].Triangle = string.format(Extensions.getText("SCANNING"), scan.Current, scan.Total)
+		else
+			Panels["EXTENSIONS"].Triangle = Extensions.getText("REFRESH")
+		end
 		end
 		if status == "SETTINGS" then
 			if item ~= 0 then
@@ -746,13 +1155,114 @@ function Catalogs.update()
 	end
 end
 
+---@param text string
+---@param maxLength integer
+---@return string
+---Cuts `text` to `maxLength` bytes (without breaking UTF-8 characters) and adds "..."
+local function shortenText(text, maxLength)
+	if #text <= maxLength then
+		return text
+	end
+	return Utf8Prefix(text, maxLength) .. "..."
+end
+
+---Draws bar above library grid: category tabs on the left, search / filters / statistics progress on the right
+local function drawLibraryHeader()
+	libraryTabRects = {}
+	if not isLibraryHeaderShown() then
+		return
+	end
+	local height = LIBRARY_HEADER_HEIGHT
+	Graphics.fillRect(205, 955, 0, height, COLOR_BACK)
+	Graphics.fillRect(205, 955, height - 1, height, COLOR_SUBFONT)
+
+	local info = {}
+	local search = LibraryView.getSearch()
+	if search ~= "" then
+		info[#info + 1] = LibraryUI.getText("SEARCH") .. ": " .. shortenText(search, 24)
+	end
+	if LibraryView.isAnyFilterOn() then
+		info[#info + 1] = LibraryUI.getText("FILTERED")
+	end
+	if libraryStatsReady < libraryStatsTotal then
+		info[#info + 1] = string.format(LibraryUI.getText("CALCULATING"), libraryStatsReady, libraryStatsTotal)
+	end
+	local right = 945
+	if #info > 0 then
+		local infoText = table.concat(info, "  |  ")
+		local infoWidth = Font.getTextWidth(FONT16, infoText)
+		Font.print(FONT16, right - infoWidth, 10, infoText, COLOR_ROYAL_BLUE)
+		right = right - infoWidth - 20
+	end
+
+	if #libraryTabs == 0 then
+		return
+	end
+	local left = 215
+	local current = LibraryView.getCategory()
+	local labels, widths = {}, {}
+	local totalWidth = 0
+	local selectedLeft, selectedRight = 0, 0
+	for i, tab in ipairs(libraryTabs) do
+		local name = tab.Name
+		if tab.ID == LibraryView.CATEGORY_ALL then
+			name = LibraryUI.getText("ALL")
+		elseif tab.ID == LibraryView.CATEGORY_NONE then
+			name = LibraryUI.getText("UNCATEGORIZED")
+		end
+		labels[i] = shortenText(name, 24) .. " (" .. tab.Count .. ")"
+		widths[i] = Font.getTextWidth(FONT16, labels[i]) + 24
+		if tab.ID == current then
+			selectedLeft = totalWidth
+			selectedRight = totalWidth + widths[i]
+		end
+		totalWidth = totalWidth + widths[i]
+	end
+	local area = right - left
+	if totalWidth <= area then
+		libraryTabsOffset = 0
+	else
+		if selectedRight - libraryTabsOffset > area then
+			libraryTabsOffset = selectedRight - area
+		end
+		if selectedLeft < libraryTabsOffset then
+			libraryTabsOffset = selectedLeft
+		end
+		libraryTabsOffset = max(0, min(libraryTabsOffset, totalWidth - area))
+	end
+	local x = left - libraryTabsOffset
+	for i, tab in ipairs(libraryTabs) do
+		local w = widths[i]
+		-- Tabs that don't fit are not drawn (there is no clipping)
+		if x >= left - 1 and x + w <= right + 1 then
+			local is_selected = tab.ID == current
+			Font.print(FONT16, x + 12, 10, labels[i], is_selected and COLOR_FONT or COLOR_SUBFONT)
+			if is_selected then
+				Graphics.fillRect(x + 6, x + w - 6, height - 5, height - 1, Themes[Settings.Theme].COLOR_SELECTOR)
+			end
+			libraryTabRects[#libraryTabRects + 1] = {X1 = x, X2 = x + w, ID = tab.ID}
+		end
+		x = x + w
+	end
+	if libraryTabsOffset > 0 then
+		Font.print(FONT16, left - 8, 10, "<", COLOR_SUBFONT)
+	end
+	if libraryTabsOffset < totalWidth - area then
+		Font.print(FONT16, right + 4, 10, ">", COLOR_SUBFONT)
+	end
+end
+
 function Catalogs.draw()
 	local scrollHeight, item
 	local itemHeight = 0
 	local centerScreenMessage
 	if status == "CATALOGS" then
 		if #parsersList == 0 and not ParserManager.check("UpdateParsers") then
-			centerScreenMessage = Language[Settings.Language].MESSAGE.NO_CATALOGS
+			if CatalogFilter.getActiveCount() > 0 and #GetParserList() > 0 then
+				centerScreenMessage = CatalogFilter.getText("NO_MATCHES")
+			else
+				centerScreenMessage = Extensions.hasInstalled() and Language[Settings.Language].MESSAGE.NO_CATALOGS or Extensions.getText("NO_CATALOGS")
+			end
 		end
 		local first = max(1, floor((slider.Y - 10) / 75))
 		local y = first * 75 - slider.Y
@@ -859,6 +1369,80 @@ function Catalogs.draw()
 			scrollHeight = elementsCount * 75 / 524
 		end
 		item = downloadSelector:getSelected()
+	elseif status == "UPDATES" then
+		local list = updatesList
+		if #list > 0 then
+			local start = max(1, floor((slider.Y - 10) / 75))
+			local y = start * 75 - slider.Y
+			for i = start, min(#list, start + 9) do
+				local entry = list[i]
+				local chapter = Updates.getChapter(entry)
+				if slider.ItemID == i then
+					Graphics.fillRect(215, 945, y - 75, y - 1, COLOR_SELECTED)
+				end
+				local bookmark = Cache.getBookmark(chapter)
+				local textColor = bookmark == true and COLOR_SUBFONT or COLOR_FONT
+				Font.print(FONT20, 225, y - 70, entry.Manga.Name, textColor)
+				if Updates.isNew(entry) then
+					Font.print(FONT16, 230 + Font.getTextWidth(FONT20, entry.Manga.Name), y - 66, "New", COLOR_CRIMSON)
+				end
+				local chapterText = entry.Chapter.Name or ""
+				if type(bookmark) == "number" then
+					chapterText = chapterText .. "  (" .. Language[Settings.Language].DETAILS.PAGE .. bookmark .. ")"
+				end
+				Font.print(FONT16, 225, y - 44, chapterText, textColor)
+				local dateText = (entry.Date or "") .. " " .. (entry.Time or "")
+				Font.print(FONT16, 935 - Font.getTextWidth(FONT16, dateText), y - 70, dateText, COLOR_SUBFONT)
+				if ChapterSaver.check(chapter) then
+					local downloadedText = Language[Settings.Language].DETAILS.DOWNLOADED
+					Font.print(FONT16, 935 - Font.getTextWidth(FONT16, downloadedText), y - 30, downloadedText, COLOR_ROYAL_BLUE)
+				else
+					local downloadInfo = ChapterSaver.is_downloading(chapter)
+					if downloadInfo then
+						local percentText = "0%"
+						if downloadInfo.page_count and downloadInfo.page_count > 0 then
+							percentText = math.ceil(100 * downloadInfo.page / downloadInfo.page_count) .. "%"
+						end
+						Font.print(FONT16, 935 - Font.getTextWidth(FONT16, percentText), y - 30, percentText, COLOR_FONT)
+					else
+						Graphics.drawImage(935 - 24, y - 36, DownloadIcon.e, COLOR_FONT)
+					end
+				end
+				y = y + 75
+			end
+		else
+			local progress = ParserManager.check("UpdateCounters") and Updates.getRefreshProgress()
+			if progress then
+				centerScreenMessage = string.format(Language[Settings.Language].MESSAGE.REFRESHING_LIBRARY, progress.Current, progress.Total)
+			else
+				centerScreenMessage = Language[Settings.Language].MESSAGE.NO_UPDATES
+			end
+		end
+		local elementsCount = #list
+		if elementsCount > 7 then
+			scrollHeight = elementsCount * 75 / 524
+		end
+		item = updatesSelector:getSelected()
+	elseif status == "EXTENSIONS" then
+		local list = ExtensionsUI.getList()
+		if #list > 0 then
+			local start = max(1, floor((slider.Y - 10) / 75))
+			local y = start * 75 - slider.Y
+			for i = start, min(#list, start + 9) do
+				if slider.ItemID == i then
+					Graphics.fillRect(215, 945, y - 75, y - 1, COLOR_SELECTED)
+				end
+				ExtensionsUI.drawRow(list[i], y)
+				y = y + 75
+			end
+		else
+			centerScreenMessage = ExtensionsUI.getEmptyMessage()
+		end
+		local elementsCount = #list
+		if elementsCount > 7 then
+			scrollHeight = elementsCount * 75 / 524
+		end
+		item = extensionsSelector:getSelected()
 	elseif status == "SETTINGS" then
 		local list = Settings.list()
 		local start = max(1, floor((slider.Y - 10) / 75))
@@ -939,7 +1523,7 @@ function Catalogs.draw()
 				elseif task == "ChangeUI" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].THEME[Settings.Theme] or Settings.Theme, COLOR_SUBFONT)
 				elseif task == "LibrarySorting" then
-					Font.print(FONT16, 225, y - 44, Settings.LibrarySorting, COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, LibraryView.getSortingName(Settings.LibrarySorting), COLOR_SUBFONT)
 				elseif task == "ChapterSorting" then
 					Font.print(FONT16, 225, y - 44, Settings.ChapterSorting, COLOR_SUBFONT)
 				elseif task == "ConnectionTime" then
@@ -1044,6 +1628,10 @@ function Catalogs.draw()
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.AnimatedGif], COLOR_SUBFONT)
 				elseif task == "LoadSummary" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.LoadSummary], COLOR_SUBFONT)
+				elseif task == "UpdateSkipUnread" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.UpdateSkipUnread], COLOR_ROYAL_BLUE)
+				elseif task == "UpdateSkipNotStarted" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.UpdateSkipNotStarted], COLOR_ROYAL_BLUE)
 				end
 			end
 			y = y + 75
@@ -1061,8 +1649,8 @@ function Catalogs.draw()
 				local x = 580 + (((i - 1) % 4) - 2) * (MANGA_WIDTH + 6) + 3
 				local y = -slider.Y + floor((i - 1) / 4) * (MANGA_HEIGHT + 6) + 6
 				DrawManga(x + MANGA_WIDTH / 2, y + MANGA_HEIGHT / 2, currentMangaList[i])
-				if status == "LIBRARY" and currentMangaList[i].Counter then
-					local c = currentMangaList[i].Counter
+				local c = status == "LIBRARY" and LibraryView.getUnread(currentMangaList[i])
+				if c then
 					if c > 0 then
 						Graphics.fillRect(x, x + Font.getTextWidth(BONT16, c) + 11, y, y + 24, Themes[Settings.Theme].COLOR_LABEL)
 						Font.print(BONT16, x + 5, y + 2, tostring(c), COLOR_WHITE)
@@ -1085,7 +1673,11 @@ function Catalogs.draw()
 			end
 		else
 			if status == "LIBRARY" then
-				centerScreenMessage = Language[Settings.Language].MESSAGE.NO_LIBRARY_MANGA
+				if Shelf.getCount() > 0 then
+					centerScreenMessage = Language[Settings.Language].LIBRARY.NO_MATCHES
+				else
+					centerScreenMessage = Language[Settings.Language].MESSAGE.NO_LIBRARY_MANGA
+				end
 			elseif status == "MANGA" then
 				if not ParserManager.check(currentMangaList) and manga_load_status == 1 then
 					centerScreenMessage = Language[Settings.Language].MESSAGE.NO_CATALOG_MANGA
@@ -1093,6 +1685,9 @@ function Catalogs.draw()
 			elseif status == "HISTORY" then
 				centerScreenMessage = Language[Settings.Language].MESSAGE.NO_HISTORY_MANGA
 			end
+		end
+		if status == "LIBRARY" then
+			drawLibraryHeader()
 		end
 	end
 	if centerScreenMessage then
@@ -1146,6 +1741,17 @@ function Catalogs.terminate()
 	Catalogs.shrink()
 	downloadedImages = {}
 	currentMangaList = {}
+	librarySignature = nil
+	libraryTabs = {}
+	libraryTabRects = {}
+	was_library_header_shown = false
+	local detailsManga = Details.getStatus() ~= "END" and Details.getManga()
+	for _, manga in ipairs(detailsKeptCovers) do
+		if manga ~= detailsManga then
+			freeMangaImage(manga)
+		end
+	end
+	detailsKeptCovers = {}
 	page = 1
 	slider.Y = -100
 	mangaSelector:resetSelected()
@@ -1153,11 +1759,20 @@ function Catalogs.terminate()
 	downloadSelector:resetSelected()
 	settingSelector:resetSelected()
 	importSelector:resetSelected()
+	updatesSelector:resetSelected()
+	extensionsSelector:resetSelected()
+	updatesListVersion = -1
+	freeUpdatesCover()
 end
 
 ---@param newStatus string | '"CATALOGS"' | '"MANGA"' | '"LIBRARY"' | '"DOWNLOAD"'
 function Catalogs.setStatus(newStatus)
+	if status == "UPDATES" and newStatus ~= "UPDATES" then
+		Updates.markSeen()
+	end
 	status = newStatus
+	-- list of extensions is downloaded when tab is opened (if it wasn't downloaded in this session)
+	was_extensions_refreshed = false
 	chaptersFolderSize = nil
 	cacheFolderSize = nil
 	sure_clear_library = 0

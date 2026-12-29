@@ -1,5 +1,6 @@
 require("utils")
 local logger = create_logger("main")
+local Logger = require("logger")
 require("image")
 local logo = Image:new(Graphics.loadImage("app0:assets/images/logo.png"))
 
@@ -38,6 +39,13 @@ require("notifications")
 require("debugmod")
 require("chsaver")
 require("cache")
+require("updates")
+require("categories")
+require("libraryview")
+require("libraryui")
+require("extensions")
+require("extensionsui")
+require("catalogfilter")
 require("reader")
 require("import")
 require("parserchecker")
@@ -57,25 +65,16 @@ System = {
 	extractFromZipAsync = System.extractFromZipAsync
 }
 
-if doesDirExist("ux0:data/noboru/parsers") then
-	local path = "ux0:data/noboru/parsers/"
-	local files = listDirectory(path) or {}
-	for i = 1, #files do
-		local file = files[i]
-		if not file.directory then
-			local suc, err =
-				pcall(
-				function()
-					dofile(path .. file.name)
-				end
-			)
-			if not suc then
-				logger:error("Can't load " .. path .. ":" .. err)
-			end
-		end
+do
+	-- Catalogs are installed by extensions manager, support files (".autoupdate.lua") are loaded first
+	local suc, err = pcall(Extensions.load)
+	if not suc then
+		logger:error(err)
 	end
-else
-	createDirectory("ux0:data/noboru/parsers")
+	suc, err = pcall(Extensions.loadAll)
+	if not suc then
+		logger:error(err)
+	end
 end
 
 local fonts = {
@@ -92,6 +91,7 @@ local function preloadData()
 	if not suc then
 		logger:error(err)
 	end
+	pcall(Logger.set_file_header, string.format("Noboru-Mihon %s, language %s, %s catalogs", tostring(Settings.Version), tostring(Settings.Language), #GetParserList()))
 	if not Settings.SkipFontLoad then
 		local loadFontString = '1234567890AaBbCcDdEeFf\nGgHhIiJjKkLlMmNnOoPpQqRr\nSsTtUuVvWwXxYyZzАаБб\nВвГгДдЕеЁёЖжЗзИиЙйКкЛлМм\nНнОоПпРрСсТтУуФфХхЦцЧчШшЩщ\nЫыЪъЬьЭэЮюЯя!@#$%^&*()\n_+-=[]"\\/.,{}:;\'|? №~<>`\r—'
 		if Settings.Language == "Vietnamese" then
@@ -117,6 +117,24 @@ local function preloadData()
 	end
 	coroutine.yield("Loading library")
 	suc, err = pcall(Shelf.load)
+	if not suc then
+		logger:error(err)
+	end
+	coroutine.yield("Loading updates")
+	suc, err = pcall(Updates.load)
+	if not suc then
+		logger:error(err)
+	end
+	coroutine.yield("Loading categories")
+	suc, err =
+		pcall(
+		function()
+			Categories.load()
+			Categories.cleanup()
+			LibraryView.load()
+			LibraryView.cleanup()
+		end
+	)
 	if not suc then
 		logger:error(err)
 	end
@@ -180,6 +198,11 @@ while coroutine.status(f) ~= "dead" do
 	Screen.flip()
 end
 Timer.destroy(LoadingTimer)
+
+if Logger.previous_session_crashed() then
+	local strings = Language[Settings.Language].LOG or Language.English.LOG
+	Notifications.push(strings.CRASH_NOTICE)
+end
 
 if Settings.RefreshLibAtStart then
 	ParserManager.updateCounters()
@@ -252,6 +275,8 @@ local function update()
 		Threads.update()
 		ParserManager.update()
 		ChapterSaver.update()
+		LibraryView.update()
+		Extensions.update()
 		ConnectMessage.update()
 		Changes.update()
 	end
@@ -279,6 +304,7 @@ local function update()
 	Extra.update()
 	Notifications.update()
 	ParserChecker.update()
+	Logger.flush()
 end
 
 local function draw()

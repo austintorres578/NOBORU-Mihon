@@ -643,6 +643,33 @@ function ChapterSaver.check(chapter)
 	return key == true or key == "uma0" and doesDirExist("uma0:data/noboru") or key == "ux0" or chapter and chapter.FastLoad
 end
 
+---@return integer
+---Gives count of saved chapters (lets library know when list of downloaded chapters is changed)
+function ChapterSaver.getSavedCount()
+	local count = 0
+	for _ in pairs(allKeys) do
+		count = count + 1
+	end
+	return count
+end
+
+---@return table
+---Gives set `{[mangaKey] = true}` of manga that have at least one saved chapter
+function ChapterSaver.getDownloadedMangaKeys()
+	local keys = {}
+	local is_uma0_available = doesDirExist("uma0:data/noboru")
+	for k, v in pairs(allKeys) do
+		if v ~= "uma0" or is_uma0_available then
+			-- Chapter key is `mangaKey .. "_" .. chapterKey`, keys have no other punctuation
+			local mangaKey = k:match("^(.-)_")
+			if mangaKey then
+				keys[mangaKey] = true
+			end
+		end
+	end
+	return keys
+end
+
 ---@param chapter table
 ---@return boolean
 ---Gives `true` if chapter is downloading

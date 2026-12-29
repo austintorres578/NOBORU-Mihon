@@ -22,6 +22,40 @@ local deleteFile = System.deleteFile
 
 local logger = create_logger("parser")
 
+---Name of catalog file that is executing now (catalogs created by it remember it)
+local loadingFile = nil
+
+---@param file string | nil
+---Sets name of catalog file that will be executed (`nil` after it is executed)
+function SetParserLoadingFile(file)
+	loadingFile = file
+end
+
+---@param file string
+---@return table
+---Gives list of parsers created by catalog `file` (without ones that were removed or uninstalled)
+function GetParsersByFile(file)
+	local list = {}
+	for _, v in pairs(parserTable) do
+		if v.File == file and not v.Uninstalled then
+			list[#list + 1] = v
+		end
+	end
+	return list
+end
+
+---@param file string
+---Hides parsers created by catalog `file` (it was uninstalled or will be replaced)
+function DisableParsersByFile(file)
+	for _, v in pairs(parserTable) do
+		if v.File == file then
+			v.Disabled = true
+			v.Uninstalled = true
+		end
+	end
+	is_parsers_list_updated = true
+end
+
 ---@param Name string
 ---@param Link string
 ---@param Lang string
@@ -36,7 +70,8 @@ function Parser:new(Name, Link, Lang, ID, Version)
 		ID = ID,
 		Version = Version or 0,
 		isChanged = 0,
-		Disabled = false
+		Disabled = false,
+		File = loadingFile
 	}
 	setmetatable(p, self)
 	self.__index = self

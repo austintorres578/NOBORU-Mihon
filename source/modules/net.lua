@@ -382,7 +382,7 @@ function Threads.update()
 				end
 			end
 		elseif currentTask ~= nil then
-			logger:error("NET: " .. err)
+			logger:error("NET: " .. tostring(err) .. " (" .. tostring(currentTask.Link or currentTask.Path) .. ", tries left " .. tostring(currentTask.Retry - 1) .. ")")
 			currentTask.Retry = currentTask.Retry - 1
 			if currentTask.Retry > 0 and currentTask.Table ~= TRASH then
 				local delay = RETRY_DELAYS[currentTask.Retry]

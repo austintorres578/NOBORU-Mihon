@@ -43,7 +43,7 @@ function ParserManager.update()
 				currentTask = nil
 			end
 			if not _ then
-				logger:error(isSafeToleave)
+				logger:error("Catalog task " .. tostring(currentTask and currentTask.Type) .. " failed: " .. tostring(isSafeToleave))
 			end
 		end
 	end
@@ -221,6 +221,21 @@ function ParserManager.getPageImage(parserID, Link, Table)
 	uniques[Table] = T
 end
 
+---@param manga table
+---@param chapters table
+---@return integer
+---Counts unread chapters of `manga` (chapters after latest bookmark), also reloads its bookmarks
+---and saves library statistics for it
+local function countUnreadChapters(manga, chapters)
+	if #chapters == 0 then
+		return 0
+	end
+	Cache.loadBookmarks(manga)
+	local counter = LibraryView.countUnread(manga, chapters)
+	LibraryView.setStats(manga, counter, #chapters)
+	return counter
+end
+
 function ParserManager.updateCounters()
 	if uniques["UpdateCounters"] then
 		return
@@ -230,85 +245,63 @@ function ParserManager.updateCounters()
 		F = function()
 			local list = Shelf.getMangaList()
 			local is_wifi_enabled = Threads.netActionUnSafe(Network.isWifiEnabled)
+			local newChaptersCount = 0
+			local skippedCount = 0
 			if is_wifi_enabled then
 				for j = 1, #list do
 					local v = list[j]
+					Updates.setRefreshProgress(j, #list)
 					local oldName = v.Name
 					Cache.addManga(v)
 					local parser = GetParserByID(v.ParserID)
 					if parser then
-						local chapters = {}
-						parser:getChapters(v, chapters)
-						if #chapters > 0 then
-							Cache.saveChapters(v, chapters)
-							Cache.loadBookmarks(v)
-							v.Counter = #chapters
-							local Latest = Cache.getLatestBookmark(v)
-							for i = 1, #chapters do
-								local key = chapters[i].Link:gsub("%p", "")
-								if key == Latest then
-									if Cache.getBookmark(chapters[i]) == true then
-										v.Counter = #chapters - i
-									else
-										v.Counter = #chapters - i + 1
-									end
-									break
-								end
+						local oldChapters = Cache.loadChapters(v, true)
+						local skip = false
+						if #oldChapters > 0 and (Settings.UpdateSkipUnread or Settings.UpdateSkipNotStarted) then
+							v.Counter = countUnreadChapters(v, oldChapters)
+							if Settings.UpdateSkipUnread and v.Counter > 0 then
+								skip = true
+							elseif Settings.UpdateSkipNotStarted and Cache.getLatestBookmark(v) == nil then
+								skip = true
 							end
+						end
+						if skip then
+							skippedCount = skippedCount + 1
 						else
-							v.Counter = 0
+							local chapters = {}
+							parser:getChapters(v, chapters)
+							if #chapters > 0 then
+								newChaptersCount = newChaptersCount + Updates.registerNewChapters(v, oldChapters, chapters)
+								Cache.saveChapters(v, chapters)
+								v.Counter = countUnreadChapters(v, chapters)
+							else
+								v.Counter = 0
+							end
 						end
 					elseif v.ParserID == "IMPORTED" then
-						local chapters = Cache.loadChapters(v, true)
-						if #chapters > 0 then
-							Cache.loadBookmarks(v)
-							v.Counter = #chapters
-							local Latest = Cache.getLatestBookmark(v)
-							for i = 1, #chapters do
-								local key = chapters[i].Link:gsub("%p", "")
-								if key == Latest then
-									if Cache.getBookmark(chapters[i]) == true then
-										v.Counter = #chapters - i
-									else
-										v.Counter = #chapters - i + 1
-									end
-									break
-								end
-							end
-						else
-							v.Counter = 0
-						end
+						v.Counter = countUnreadChapters(v, Cache.loadChapters(v, true))
 					end
 					if oldName ~= v.Name then
 						v.PrintName = nil
 					end
 				end
 				Shelf.save()
+				if newChaptersCount > 0 then
+					Updates.save()
+				end
 			else
 				for j = 1, #list do
 					local v = list[j]
-					local chapters = Cache.loadChapters(v, true)
-					if #chapters > 0 then
-						Cache.loadBookmarks(v)
-						v.Counter = #chapters
-						local Latest = Cache.getLatestBookmark(v)
-						for i = 1, #chapters do
-							local key = chapters[i].Link:gsub("%p", "")
-							if key == Latest then
-								if Cache.getBookmark(chapters[i]) == true then
-									v.Counter = #chapters - i
-								else
-									v.Counter = #chapters - i + 1
-								end
-								break
-							end
-						end
-					else
-						v.Counter = 0
-					end
+					v.Counter = countUnreadChapters(v, Cache.loadChapters(v, true))
 				end
 			end
-			Notifications.push(Language[Settings.Language].NOTIFICATIONS.REFRESH_COMPLETED)
+			Updates.setRefreshProgress(nil)
+			LibraryView.save()
+			local message = Language[Settings.Language].NOTIFICATIONS.REFRESH_COMPLETED
+			if is_wifi_enabled then
+				message = message .. "\n" .. string.format(Language[Settings.Language].NOTIFICATIONS.REFRESH_DETAILS, newChaptersCount, skippedCount)
+			end
+			Notifications.push(message)
 		end,
 		Table = "UpdateCounters"
 	}

@@ -10,6 +10,31 @@ local readFile = System.readFile
 local sizeFile = System.sizeFile
 local doesFileExist = System.doesFileExist
 
+---All custom settings with their default values
+---`"Default"` means "use global setting" for reader options and "off" for chapter filters
+local DEFAULTS = {
+	Orientation = "Default",
+	ReaderDirection = "Default",
+	ZoomReader = "Default",
+	ChapterSorting = "Default",
+	HideRead = "Default",
+	DownloadedOnly = "Default",
+	StarredOnly = "Default"
+}
+
+---@param settings table | nil
+---@return table
+---Fills missing values in `settings` (for example from files saved by older versions) with defaults
+local function withDefaults(settings)
+	settings = type(settings) == "table" and settings or {}
+	for k, v in pairs(DEFAULTS) do
+		if settings[k] == nil then
+			settings[k] = v
+		end
+	end
+	return settings
+end
+
 ---@param manga table
 ---@return string
 ---Gives key for specific `manga`
@@ -52,7 +77,7 @@ end
 
 ---@param manga table
 ---@return table
----Gives `manga` custom settings `{Orientation, ReaderDirection, ZoomReader}`
+---Gives `manga` custom settings `{Orientation, ReaderDirection, ZoomReader, ChapterSorting, HideRead, DownloadedOnly, StarredOnly}`
 function CuSettings.load(manga)
 	local key = getKey(manga)
 	if customSettings[key] then
@@ -63,23 +88,26 @@ function CuSettings.load(manga)
 		local loadSettingsFunction = load("return " .. readFile(file, sizeFile(file)))
 		closeFile(file)
 		if loadSettingsFunction then
-			local settings =
-				loadSettingsFunction() or
-				{
-					Orientation = "Default",
-					ReaderDirection = "Default",
-					ZoomReader = "Default"
-				}
-			customSettings[key] = settings
-			return settings
+			local suc, settings = pcall(loadSettingsFunction)
+			customSettings[key] = withDefaults(suc and settings or nil)
+			return customSettings[key]
 		end
 	end
-	customSettings[key] = {
-		Orientation = "Default",
-		ReaderDirection = "Default",
-		ZoomReader = "Default"
-	}
+	customSettings[key] = withDefaults()
 	return customSettings[key]
+end
+
+---@param manga table
+---@param name string
+---@param value any
+---Sets custom setting `name` to `value` for `manga` and saves it
+function CuSettings.set(manga, name, value)
+	local key = getKey(manga)
+	CuSettings.load(manga)
+	customSettings[key][name] = value
+	if resetToDefault(manga, key) then
+		save(manga, key)
+	end
 end
 
 ---@param manga table

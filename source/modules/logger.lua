@@ -69,6 +69,203 @@ function Logger.set_level(level)
     Logger.level = level
 end
 
+--[[
+    Log file: warnings, errors and crashes are saved to `ux0:data/noboru/noboru.log`
+    so they can be copied from memory card and sent to developer.
+    Records of previous sessions are kept, file is limited to `FILE_MAX_BYTES`.
+    File is rewritten from memory (no appending in LuaPlayerPlus), at most once per
+    `FLUSH_FRAMES` frames, crashes are written at once.
+]]
+
+local FILE_MAX_BYTES = 96 * 1024
+local FILE_LEVEL = Logger.Level.WARN
+local FLUSH_FRAMES = 60
+
+local LEVEL_NAMES = {
+    [Logger.Level.FATAL] = "FATAL",
+    [Logger.Level.ERROR] = "ERROR",
+    [Logger.Level.WARN] = "WARN",
+    [Logger.Level.INFO] = "INFO",
+    [Logger.Level.DEBUG] = "DEBUG",
+    [Logger.Level.TRACE] = "TRACE"
+}
+
+local SESSION_MARK = "===== Started "
+local CRASH_MARK = "===== CRASH "
+
+---@class LoggerFileState
+local file = {
+    ---System functions captured at start (`System` is reduced later by main.lua)
+    fs = nil,
+    path = nil,
+    ---@type string[]
+    lines = {},
+    bytes = 0,
+    dirty = false,
+    frames = 0,
+    last_key = nil,
+    repeats = 0,
+    previous_crashed = false
+}
+
+local function add_file_line(line)
+    file.lines[#file.lines + 1] = line
+    file.bytes = file.bytes + #line + 1
+    -- remove oldest lines when file is too big
+    local first = 1
+    while file.bytes > FILE_MAX_BYTES and first < #file.lines do
+        file.bytes = file.bytes - #file.lines[first] - 1
+        first = first + 1
+    end
+    if first > 1 then
+        table.move(file.lines, first, #file.lines, 1)
+        for i = #file.lines, #file.lines - first + 2, -1 do
+            file.lines[i] = nil
+        end
+    end
+    file.dirty = true
+end
+
+local function close_repeats()
+    if file.repeats > 0 then
+        add_file_line(("    (same message repeated %s more times)"):format(file.repeats))
+        file.repeats = 0
+    end
+end
+
+---Writes log file now if something changed
+---
+---@param force boolean | nil if false writes at most once per `FLUSH_FRAMES` calls
+function Logger.flush(force)
+    if not file.fs then
+        return
+    end
+    file.frames = file.frames + 1
+    if not file.dirty or (not force and file.frames < FLUSH_FRAMES) then
+        return
+    end
+    file.frames = 0
+    file.dirty = false
+    if force then
+        close_repeats()
+        file.last_key = nil
+    end
+    local text = table.concat(file.lines, "\n") .. "\n"
+    pcall(function()
+        local fh = file.fs.openFile(file.path, FCREATE)
+        file.fs.writeFile(fh, text, #text)
+        file.fs.closeFile(fh)
+    end)
+end
+
+---Starts writing warnings and errors to log file
+---
+---@param path string
+---@param fs table `System` functions: openFile, readFile, writeFile, closeFile, sizeFile, doesFileExist
+---@param header string | nil text added to session start line (app version)
+function Logger.start_file(path, fs, header)
+    file.path = path
+    file.fs = fs
+    file.lines = {}
+    file.bytes = 0
+    pcall(function()
+        if fs.doesFileExist(path) then
+            local fh = fs.openFile(path, FREAD)
+            local size = fs.sizeFile(fh)
+            local text = size > 0 and fs.readFile(fh, size) or ""
+            fs.closeFile(fh)
+            local crashed = false
+            for line in text:gmatch("([^\n]*)\n?") do
+                if line ~= "" then
+                    add_file_line(line)
+                    if line:find(SESSION_MARK, 1, true) == 1 then
+                        crashed = false
+                    elseif line:find(CRASH_MARK, 1, true) == 1 then
+                        crashed = true
+                    end
+                end
+            end
+            file.previous_crashed = crashed
+        end
+    end)
+    add_file_line("")
+    add_file_line(SESSION_MARK .. os.date("%Y-%m-%d %H:%M:%S") .. (header and (" " .. header) or "") .. " =====")
+    Logger.flush(true)
+end
+
+---Sets text added to session start line (called when app version is known)
+---
+---@param header string
+function Logger.set_file_header(header)
+    for i = #file.lines, 1, -1 do
+        if file.lines[i]:find(SESSION_MARK, 1, true) == 1 then
+            file.bytes = file.bytes - #file.lines[i]
+            file.lines[i] = SESSION_MARK .. os.date("%Y-%m-%d %H:%M:%S") .. " " .. header .. " ====="
+            file.bytes = file.bytes + #file.lines[i]
+            file.dirty = true
+            return
+        end
+    end
+end
+
+---Checks if app closed because of error last time
+---
+---@return boolean
+function Logger.previous_session_crashed()
+    return file.previous_crashed
+end
+
+---Writes crash `message` (with traceback) and latest records of all levels to log file at once
+---
+---@param message any
+function Logger.crash(message)
+    if not file.fs then
+        return
+    end
+    close_repeats()
+    file.last_key = nil
+    add_file_line(CRASH_MARK .. os.date("%Y-%m-%d %H:%M:%S") .. " =====")
+    for line in (tostring(message) .. "\n"):gmatch("([^\n]*)\n") do
+        add_file_line(line)
+    end
+    add_file_line("Latest records before crash (oldest first):")
+    for i = #Logger.records, 1, -1 do
+        local record = Logger.records[i]
+        add_file_line(("  %s [%s] [%s] %s"):format(record.datetime, LEVEL_NAMES[record.level] or record.level, record.name, tostring(record.message)))
+    end
+    add_file_line("===== END OF CRASH =====")
+    Logger.flush(true)
+end
+
+---@param name string
+---@param level LoggerLevel
+---@param message string
+local function write_file_record(name, level, message)
+    if not file.fs or level > FILE_LEVEL then
+        return
+    end
+    local key = name .. "\0" .. level .. "\0" .. message
+    if key == file.last_key then
+        -- same error every frame shouldn't fill whole file
+        file.repeats = file.repeats + 1
+        return
+    end
+    close_repeats()
+    file.last_key = key
+    local first = true
+    for line in (message .. "\n"):gmatch("([^\n]*)\n") do
+        if first then
+            add_file_line(("%s [%s] [%s] %s"):format(os.date("%H:%M:%S"), LEVEL_NAMES[level] or level, name, line))
+            first = false
+        else
+            add_file_line("    " .. line)
+        end
+    end
+    if level <= Logger.Level.ERROR then
+        file.frames = FLUSH_FRAMES
+    end
+end
+
 local function to_iterator(_table)
     local i = 1
     return function()
@@ -120,6 +317,8 @@ local function insert(_logger, level, message, ...)
     for i = #Logger.records, Logger.limit + 1, -1 do
         Logger.records[i] = nil
     end
+
+    pcall(write_file_record, _logger.name, level, tostring(message))
 
     if love ~= nil then
         local ansi = LOG_ANSI_COLORS[level] or ""
