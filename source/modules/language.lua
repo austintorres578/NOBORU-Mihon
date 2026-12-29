@@ -108,6 +108,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -498,6 +499,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -888,6 +890,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -1278,6 +1281,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -1668,6 +1672,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -2058,6 +2063,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -2448,6 +2454,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -2838,6 +2845,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -3230,6 +3238,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -3620,6 +3629,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -4010,6 +4020,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -4400,6 +4411,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -4790,6 +4802,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 		SETTINGS_DESCRIPTION = {
@@ -5180,6 +5193,7 @@ Language = {
 			UpdateSkipNotStarted = "Refresh: skip manga you haven't started",
 			ClearUpdates = "Clear updates list",
 			CoverCacheSize = "Catalog covers saved on memory card",
+			DetailedLog = "Detailed log (for bug reports)",
 			CoverCacheOff = "Off",
 		},
 	SETTINGS_DESCRIPTION = {

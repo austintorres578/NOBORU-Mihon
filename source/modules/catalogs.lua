@@ -1679,6 +1679,8 @@ function Catalogs.draw()
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.AnimatedGif], COLOR_SUBFONT)
 				elseif task == "LoadSummary" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.LoadSummary], COLOR_SUBFONT)
+				elseif task == "DetailedLog" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.DetailedLog], COLOR_SUBFONT)
 				elseif task == "UpdateSkipUnread" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.UpdateSkipUnread], COLOR_ROYAL_BLUE)
 				elseif task == "UpdateSkipNotStarted" then

@@ -1,8 +1,10 @@
+local Logger = require("logger")
+
 Settings = {
 	Language = "Default",
 	Theme = "Light",
 	-- Noboru-Mihon version, must be same as tag of GitHub release (see UPDATE_REPOSITORY)
-	Version = 1.12,
+	Version = 1.13,
 	NSFW = false,
 	Orientation = "Auto",
 	ZoomReader = "Smart",
@@ -37,7 +39,9 @@ Settings = {
 	UpdateSkipNotStarted = false,
 	CatalogsFavouritesOnly = false,
 	-- MB of memory card used to keep catalog covers (covercache.lua), 0 = off
-	CoverCacheSize = 30
+	CoverCacheSize = 30,
+	-- info records are written to noboru.log too (for bug reports)
+	DetailedLog = false
 }
 
 NSFWLock = System.doesFileExist("ux0:data/noboru/.lock")
@@ -205,7 +209,8 @@ local settingsListTree = {
 		"ChapterSorting",
 		"SilentDownloads",
 		"SkipCacheChapterChecking",
-		"LoadSummary"
+		"LoadSummary",
+		"DetailedLog"
 	},
 	About = {
 		"ShowVersion",
@@ -319,6 +324,7 @@ function settings.load()
 				setSetting(new, "UpdateSkipNotStarted", { true, false })
 				setSetting(new, "CatalogsFavouritesOnly", { true, false })
 				setSetting(new, "CoverCacheSize", CoverCache.SIZES)
+				setSetting(new, "DetailedLog", { true, false })
 			end
 		end
 		closeFile(fh)
@@ -335,6 +341,7 @@ function settings.load()
 	SCE_RIGHT_STICK_DEADZONE = settings.RightStickDeadZone
 	SCE_RIGHT_STICK_SENSITIVITY = settings.RightStickSensitivity
 	setTheme(settings.Theme)
+	Logger.set_detailed(settings.DetailedLog == true)
 end
 
 ---Saves settings in `ux0:data/noboru/settings.ini`
@@ -742,6 +749,7 @@ SettingsFunctions = {
 				settings[k] = v
 			end
 		end
+		Logger.set_detailed(settings.DetailedLog == true)
 		Notifications.push(Language[Settings.Language].NOTIFICATIONS.SETTINGS_RESET)
 	end,
 	SilentDownloads = function()
@@ -827,6 +835,10 @@ SettingsFunctions = {
 	end,
 	LoadSummary = function()
 		settings.LoadSummary = not settings.LoadSummary
+	end,
+	DetailedLog = function()
+		settings.DetailedLog = not settings.DetailedLog
+		Logger.set_detailed(settings.DetailedLog)
 	end,
 	UpdateSkipUnread = function()
 		settings.UpdateSkipUnread = not settings.UpdateSkipUnread

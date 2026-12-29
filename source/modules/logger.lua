@@ -77,7 +77,9 @@ end
     `FLUSH_FRAMES` frames, crashes are written at once.
 ]]
 
-local FILE_MAX_BYTES = 96 * 1024
+local NORMAL_MAX_BYTES = 96 * 1024
+local DETAILED_MAX_BYTES = 256 * 1024
+local FILE_MAX_BYTES = NORMAL_MAX_BYTES
 local FILE_LEVEL = Logger.Level.WARN
 local FLUSH_FRAMES = 60
 
@@ -108,12 +110,11 @@ local file = {
     previous_crashed = false
 }
 
-local function add_file_line(line)
-    file.lines[#file.lines + 1] = line
-    file.bytes = file.bytes + #line + 1
-    -- remove oldest lines when file is too big
+---Removes oldest lines, so file is 3/4 of `limit` (many lines at once: removing is slow)
+local function trim_file(limit)
+    local target = math.floor(limit * 3 / 4)
     local first = 1
-    while file.bytes > FILE_MAX_BYTES and first < #file.lines do
+    while file.bytes > target and first < #file.lines do
         file.bytes = file.bytes - #file.lines[first] - 1
         first = first + 1
     end
@@ -127,7 +128,32 @@ local function add_file_line(line)
             file.lines[i] = nil
         end
     end
+end
+
+local function add_file_line(line)
+    file.lines[#file.lines + 1] = line
+    file.bytes = file.bytes + #line + 1
+    -- file is cut to its size when it is written (settings, that say what size is, are loaded after log is read),
+    -- here only memory is kept from growing too much
+    if file.bytes > DETAILED_MAX_BYTES then
+        trim_file(DETAILED_MAX_BYTES)
+    end
     file.dirty = true
+end
+
+---Detailed log: info records (every request, picture, reader step) are written to file too, file can be bigger
+---
+---@param on boolean
+function Logger.set_detailed(on)
+    FILE_LEVEL = on and Logger.Level.INFO or Logger.Level.WARN
+    FILE_MAX_BYTES = on and DETAILED_MAX_BYTES or NORMAL_MAX_BYTES
+    -- writing bigger file takes longer, so it is written less often
+    FLUSH_FRAMES = on and 180 or 60
+end
+
+---@return boolean
+function Logger.is_detailed()
+    return FILE_LEVEL >= Logger.Level.INFO
 end
 
 local function close_repeats()
@@ -153,6 +179,9 @@ function Logger.flush(force)
     if force then
         close_repeats()
         file.last_key = nil
+    elseif file.bytes > FILE_MAX_BYTES then
+        -- forced writes (start, crash) keep everything: size from settings may not be known yet
+        trim_file(FILE_MAX_BYTES)
     end
     local text = table.concat(file.lines, "\n") .. "\n"
     pcall(function()
