@@ -430,10 +430,20 @@ local function changePage(page)
 end
 
 local function changeOrientation()
-	if orientationSetting == "Auto" then
-		return
+	if autoOrientation then
+		-- Select overrides Auto: rotation is locked to the chosen orientation until a chapter is opened again
+		-- (applyOrientationSetting turns sensor back on), so the sensor doesn't turn it straight back
+		autoOrientation = false
+		autoOrientationCandidate = nil
+		setAutoOrientationSensor(false)
+		logger:info("Auto orientation paused by Select")
 	end
 	orientation = table.next(orientation, {"Horizontal", "Vertical"})
+	currentPageOffset.x = 0
+	currentPageOffset.y = 0
+	velX, velY = 0, 0
+	dragVelX, dragVelY = 0, 0
+	touchMode = TOUCH_IDLE
 	updateMeasurements()
 end
 
