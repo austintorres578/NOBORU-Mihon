@@ -533,6 +533,38 @@ function Threads.insertTask(uniqueKey, t)
 	return taskete(uniqueKey, t, taskinsert)
 end
 
+---@param afterKey any
+---@return function
+local function task_insert_after(afterKey)
+	return function(task)
+		local after = afterKey ~= nil and uniques[afterKey]
+		if after then
+			for i = 1, #orderList do
+				if orderList[i] == after then
+					table.insert(orderList, i + 1, task)
+					return
+				end
+			end
+			if after ~= currentTask then
+				-- task is waiting to retry (it goes to end of order), keep old order: add to end too
+				orderList[#orderList + 1] = task
+				return
+			end
+		end
+		table.insert(orderList, 1, task)
+	end
+end
+
+---@param uniqueKey any
+---@param t table
+---@param afterKey any
+---@return boolean
+---Inserts task right after task of `afterKey` if it is waiting in order, otherwise first
+---(used by reader: next page goes after current page, but before covers and downloads)
+function Threads.insertTaskAfter(uniqueKey, t, afterKey)
+	return taskete(uniqueKey, t, task_insert_after(afterKey))
+end
+
 local function task_add(task)
 	orderList[#orderList + 1] = task
 end

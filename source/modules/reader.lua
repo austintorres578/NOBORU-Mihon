@@ -276,6 +276,80 @@ local function deletePageImage(page)
 	end
 end
 
+---@param page integer
+---Frees page image and forgets its zoom and position (page will be loaded and placed again when needed)
+local function resetPage(page)
+	deletePageImage(page)
+	local pageTable = allPages[page]
+	local OldOne = pageTable[1]
+	local OldLink = pageTable.Link
+	local OldPath = pageTable.Path
+	local OldExtr = pageTable.Extract
+	for k, _ in pairs(pageTable) do
+		pageTable[k] = nil
+	end
+	pageTable[1] = OldOne
+	pageTable.Link = OldLink
+	pageTable.Path = OldPath
+	pageTable.Extract = OldExtr
+	pageTable.x = 0
+	pageTable.y = 0
+end
+
+---Previous page stays decoded (going back is instant) only while this much graphics memory is free
+local KEEP_PREVIOUS_MIN_FREE = 40 * 1024 * 1024
+
+---@param page integer
+---Keeps decoded page that was just left if there is enough memory, so going back doesn't decode it again
+---(called every frame after page is changed)
+local function keepOrDeletePreviousPage(page)
+	local pageTable = allPages[page]
+	-- only fully loaded page is kept (tall pages have Image while their parts are still loading)
+	if pageTable and pageTable.Image and not Threads.check(pageTable) and not ParserManager.check(pageTable) and math.abs(page - allPages.Page) == 1 and Graphics.getFreeMemory() >= KEEP_PREVIOUS_MIN_FREE then
+		if pageTable.KeptFor ~= allPages.Page then
+			-- placed again like freshly loaded neighbour page (default zoom and position, like before)
+			pageTable.KeptFor = allPages.Page
+			pageTable.Zoom = nil
+		end
+		return
+	end
+	deletePageImage(page)
+end
+
+---Frees decoded pages that are not current, previous or next (after jumps or with low memory)
+local function freeFarPages()
+	local current = allPages.Page
+	local lowMemory = Graphics.getFreeMemory() < KEEP_PREVIOUS_MIN_FREE
+	local direction = (allPages.PrevPage or current) > current and -1 or 1
+	for i = 1, #allPages do
+		local pageTable = allPages[i]
+		if pageTable.Image and i ~= current then
+			-- next page in reading direction is kept even with low memory (as before)
+			if math.abs(i - current) > 1 then
+				resetPage(i)
+			elseif lowMemory and i ~= current + direction then
+				deletePageImage(i)
+			end
+		end
+	end
+end
+
+---Checks if reader is open and waits for current, previous or next page to be loaded
+---(chapter downloads wait for it, so pages of opened chapter are shown first)
+---@return boolean
+function Reader.isLoadingPages()
+	if AppMode ~= READER or currentState ~= STATE_READING or not allPages or not allPages.Page then
+		return false
+	end
+	for i = allPages.Page - 1, allPages.Page + 1 do
+		local pageTable = allPages[i]
+		if pageTable and not pageTable.LoadFailed and (Threads.check(pageTable) or ParserManager.check(pageTable)) then
+			return true
+		end
+	end
+	return false
+end
+
 local function loadPageImage(page)
 	local PageTable = allPages[page]
 	if not PageTable.Image and not PageTable.LoadFailed and not (PageTable.Link == "LoadPrev" or PageTable.Link == "LoadNext") then
@@ -339,6 +413,7 @@ local function changePage(page)
 		return true
 	end
 	allPages[page].LoadFailed = nil
+	allPages[page].KeptFor = nil
 	local o = {0}
 	for k = 1, #o do
 		local p = page + o[k]
@@ -348,20 +423,7 @@ local function changePage(page)
 	end
 	for i = page - 2, page + 2, 4 do
 		if i > 0 and i <= #allPages then
-			deletePageImage(i)
-			local OldOne = allPages[i][1]
-			local OldLink = allPages[i].Link
-			local OldPath = allPages[i].Path
-			local OldExtr = allPages[i].Extract
-			for k, _ in pairs(allPages[i]) do
-				allPages[i][k] = nil
-			end
-			allPages[i][1] = OldOne
-			allPages[i].Link = OldLink
-			allPages[i].Path = OldPath
-			allPages[i].Extract = OldExtr
-			allPages[i].x = 0
-			allPages[i].y = 0
+			resetPage(i)
 		end
 	end
 	return true
@@ -1096,14 +1158,23 @@ function Reader.update()
 		gesture_touch_update()
 		if allPages.PrevPage and allPages.PrevPage ~= allPages.Page and (((is_down and currentPageOffset.y or currentPageOffset.x) >= 0 and allPages.PrevPage > allPages.Page or (is_down and currentPageOffset.y or currentPageOffset.x) <= 0 and allPages.PrevPage < allPages.Page) and orientation == "Horizontal" or ((is_down and -currentPageOffset.x or currentPageOffset.y) >= 0 and allPages.PrevPage > allPages.Page or (is_down and -currentPageOffset.x or currentPageOffset.y) <= 0 and allPages.PrevPage < allPages.Page) and orientation == "Vertical") then
 			if allPages.PrevPage > 0 and allPages.PrevPage <= #allPages then
-				deletePageImage(allPages.PrevPage)
+				keepOrDeletePreviousPage(allPages.PrevPage)
 			end
+			freeFarPages()
 			local p = allPages.Page + math.sign(allPages.Page - allPages.PrevPage)
 			if p > 0 and p <= #allPages then
+				-- next page goes right after current page, before covers and chapter downloads
+				local currentPage = allPages[allPages.Page]
+				local prevPage = allPages[allPages.PrevPage]
+				if allPages[p].LoadFailed and prevPage and prevPage.Image and allPages.PrevPage ~= p then
+					-- next page didn't fit in memory with kept previous page: free previous one and try again once
+					deletePageImage(allPages.PrevPage)
+					allPages[p].LoadFailed = nil
+				end
 				if not allPages[p].Image and not allPages[p].LoadFailed and not (allPages[p].Link == "LoadPrev" or allPages[p].Link == "LoadNext") then
 					if allPages[p].Extract then
 						local new_page = allPages[p]
-						Threads.addTask(
+						Threads.insertTaskAfter(
 							new_page,
 							{
 								Type = "UnZipFile",
@@ -1122,10 +1193,11 @@ function Reader.update()
 										}
 									)
 								end
-							}
+							},
+							currentPage
 						)
 					elseif allPages[p].Path then
-						Threads.addTask(
+						Threads.insertTaskAfter(
 							allPages[p],
 							{
 								Type = "Image",
@@ -1133,10 +1205,11 @@ function Reader.update()
 								Table = allPages[p],
 								Index = "Image",
 								Animated = Settings.AnimatedGif
-							}
+							},
+							currentPage
 						)
 					elseif allPages[p].Link then
-						Threads.addTask(
+						Threads.insertTaskAfter(
 							allPages[p],
 							{
 								Type = "ImageDownload",
@@ -1144,7 +1217,8 @@ function Reader.update()
 								Table = allPages[p],
 								Index = "Image",
 								Animated = Settings.AnimatedGif
-							}
+							},
+							currentPage
 						)
 					else
 						ParserManager.loadPageImage(Chapters[currentChapterNumber].Manga.ParserID, allPages[p][1], allPages[p], p, false)

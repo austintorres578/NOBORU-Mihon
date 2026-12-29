@@ -10,6 +10,9 @@ local Downloading = {}
 local FOLDER = "ux0:data/noboru/chapters/"
 local CHAPTERSAV_PATH = "ux0:data/noboru/c.c"
 
+---Longest wait (ms) of chapter download for reader to load its pages, before each file
+local READER_WAIT_LIMIT = 5000
+
 local writeFile = System.writeFile
 local closeFile = System.closeFile
 local deleteFile = System.deleteFile
@@ -143,6 +146,12 @@ function ChapterSaver.downloadChapter(chapter, silent)
 			local parser = GetParserByID(chapter.Manga.ParserID)
 			for i = 1, #t do
 				coroutine.yield("update_count", i - 1, #t)
+				-- Let reader load pages of opened chapter first (downloads are one at a time with them),
+				-- waiting at most READER_WAIT_LIMIT ms per file so download can't stop forever
+				local waitStart = Timer.getTime(GlobalTimer)
+				while Reader.isLoadingPages() and Timer.getTime(GlobalTimer) - waitStart < READER_WAIT_LIMIT do
+					coroutine.yield("update_count", i - 1, #t)
+				end
 				local result = {}
 				parser:loadChapterPage(t[i], result)
 				coroutine.yield(false)
